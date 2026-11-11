@@ -48,12 +48,13 @@ class VillageState:
         b = f"{self.builders[0]}/{self.builders[1]}" if self.builders else '?'
         l = f"{self.lab[0]}/{self.lab[1]}" if self.lab else '?'
         if self.storages_full:
-            pass
+            s = 'both ~full'
         elif self.gold_full:
-            pass
+            s = 'gold ~full'
+        elif self.elixir_full:
+            s = 'elixir ~full'
         else:
-            pass
-        s = 'elixir ~full' if self.elixir_full else 'filling'
+            s = 'filling'
         return f"builders {b} free, lab {l} free, storages {s}"
 
 def read_village_state(frame):
@@ -121,9 +122,13 @@ def read_hud_triplet_stable(capture, wait, attempts=4):
         if i and wait(0.35):
             return None
         frame = capture()
-        if (frame is None or getattr(frame, 'size', 0) == 0):
+        if frame is None or getattr(frame, 'size', 0) == 0:
             continue
-        triplet = VisionService.parse_hud_resources_triplet(VisionService.extract_top_right_hud_numbers(frame))
+        try:
+            triplet = VisionService.parse_hud_resources_triplet(VisionService.extract_top_right_hud_numbers(frame))
+        except Exception as e:
+            logger.warning('HUD read error: %s', e)
+            triplet = None
         if triplet is None:
             prev = None
         elif triplet == prev:
@@ -133,7 +138,9 @@ def read_hud_triplet_stable(capture, wait, attempts=4):
                 prev = None
             else:
                 return triplet
-                prev = triplet
+        else:
+            prev = triplet
+    return None
 
 def read_village_state_stable(capture, wait, attempts=3):
     """Multi-frame :func:`read_village_state`: the translucent HUD chips flicker against

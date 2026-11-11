@@ -149,13 +149,8 @@ def find_profile_button(frame, vision):
     candidates = []
     for contour in contours:
         x, y, w, h = cv2.boundingRect(contour)
-        if 0.75 <= (w / max(1, h)) <= 1.3:
-            if (height * 0.05) <= h:
-                if not h <= (height * 0.2):
-                    pass
-            else:
-                pass
-        continue
+        if not (0.75 <= (w / max(1, h)) <= 1.3 and (height * 0.05) <= h <= (height * 0.2)):
+            continue
         pad = max(2, round((h * 0.3)))
         badge = frame[max(0, (y - pad)):min(height, (y + pad)), max(0, (x - pad)):min(width, (x + round((w * 0.5))))]
         hsv = cv2.cvtColor(badge, cv2.COLOR_BGR2HSV)

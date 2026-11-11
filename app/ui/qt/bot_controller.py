@@ -12,16 +12,27 @@ logger = setup_logger('BotController')
 
 def _clan_options(profile, *, donate, request):
     """Run-page toggles + profile preferences -> the bot's ClanOptions."""
-    point = profile.clan_chat_point
-    if point:
-        pass
-    else:
-        pass
-    return ClanOptions(bool(donate), donate=bool(request), request=bool(profile.clan_dry_run), dry_run=(float(point[0]), float(point[1])), chat_point=None, chat_point_aspect=profile.clan_chat_point_aspect, donate_troop=profile.clan_donate_troop, donate_count=int(profile.clan_donate_count), min_elixir=(int(profile.clan_min_elixir_k) * 1000), donate_interval_s=(int(profile.clan_donate_interval_m) * 60), request_interval_s=(int(profile.clan_request_interval_m) * 60))
+    point = getattr(profile, 'clan_chat_point', None)
+    chat_point = (float(point[0]), float(point[1])) if point else None
+    return ClanOptions(
+        donate=bool(donate),
+        request=bool(request),
+        dry_run=bool(getattr(profile, 'clan_dry_run', True)),
+        chat_point=chat_point,
+        chat_point_aspect=getattr(profile, 'clan_chat_point_aspect', None),
+        donate_troop=getattr(profile, 'clan_donate_troop', 'auto'),
+        donate_count=int(getattr(profile, 'clan_donate_count', 0)),
+        min_elixir=int(getattr(profile, 'clan_min_elixir_k', 500)) * 1000,
+        donate_interval_s=int(getattr(profile, 'clan_donate_interval_m', 0)) * 60,
+        request_interval_s=int(getattr(profile, 'clan_request_interval_m', 30)) * 60,
+    )
 
 def _loot_filter(profile):
     """Profile preferences -> the farm loop's LootFilter (settings are in thousands)."""
-    return LootFilter(min_gold=(int(profile.attack_min_gold_k) * 1000), min_elixir=(int(profile.attack_min_elixir_k) * 1000), max_skips=int(profile.attack_max_skips))
+    gold = int(getattr(profile, 'min_gold_k', 0) or 0) * 1000
+    elixir = int(getattr(profile, 'min_elixir_k', 0) or 0) * 1000
+    skips = int(getattr(profile, 'max_next_skips', 50) or 50)
+    return LootFilter(min_gold=gold, min_elixir=elixir, max_skips=skips)
 
 class BotController(QObject):
     statusChanged = Signal(str, bool)
@@ -39,7 +50,7 @@ class BotController(QObject):
     def is_running(self):
         return (self._bot_thread is not None and self._bot_thread.is_alive())
 
-    def start(self, *, method, minutes, star_bonus, ranked_fill, upgrade_walls, multi_run_players, builder_base=False, loot_prioritise='both', auto_upgrade='off', auto_donate=False, auto_request=False):
+    def start(self, *, method, minutes, star_bonus, ranked_fill, upgrade_walls, multi_run_players, builder_base=False, loot_prioritise='both', auto_upgrade='off', auto_donate=False, auto_request=False, secondary_troop_template='', secondary_troop_count=12):
         """``minutes <= 0`` = unlimited ("run until maxed") — single Home Village runs only."""
         if self.is_running():
             return None
@@ -56,7 +67,34 @@ class BotController(QObject):
 
             try:
                 profile = load_profile_settings()
-                self._bot.start(method, minutes, star_bonus=star_bonus, status_callback=on_status, loot_callback=on_loot, state_callback=on_state, multi_run_players=multi_run_players, ranked_fill=ranked_fill, upgrade_walls=upgrade_walls, earthquake_method=profile.earthquake_method, builder_base=builder_base, loot_prioritise=loot_prioritise, wall_upgrade_threshold=(profile.wall_upgrade_threshold_m * 1000000), auto_upgrade=auto_upgrade, reserve_builders=profile.reserve_builders, upgrade_order=profile.upgrade_order, clan_options=_clan_options(profile, donate=auto_donate, request=auto_request), loot_filter=_loot_filter(profile))
+                self._bot.start(
+                    method,
+                    minutes,
+                    star_bonus=star_bonus,
+                    status_callback=on_status,
+                    loot_callback=on_loot,
+                    state_callback=on_state,
+                    multi_run_players=multi_run_players,
+                    ranked_fill=ranked_fill,
+                    upgrade_walls=upgrade_walls,
+                    earthquake_method=profile.earthquake_method,
+                    builder_base=builder_base,
+                    loot_prioritise=loot_prioritise,
+                    wall_upgrade_threshold=(profile.wall_upgrade_threshold_m * 1000000),
+                    auto_upgrade=auto_upgrade,
+                    reserve_builders=profile.reserve_builders,
+                    upgrade_order=profile.upgrade_order,
+                    clan_options=_clan_options(profile, donate=auto_donate, request=auto_request),
+                    loot_filter=_loot_filter(profile),
+                    min_gold=profile.min_gold_k * 1000,
+                    min_elixir=profile.min_elixir_k * 1000,
+                    min_dark_elixir=(profile.min_dark_elixir if getattr(profile, 'filter_dark_elixir', False) else 0),
+                    max_next_skips=profile.max_next_skips,
+                    battle_end_delay=profile.battle_end_delay_s,
+                    loot_match_condition=getattr(profile, 'loot_match_condition', 'any'),
+                    secondary_troop_template=secondary_troop_template,
+                    secondary_troop_count=secondary_troop_count,
+                )
             except InterruptedError:
                 logger.info('Bot thread stopped by user')
             except Exception as exc:

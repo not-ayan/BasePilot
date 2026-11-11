@@ -280,11 +280,7 @@ class ResearchAdvisor(UpgradeAdvisor):
                 return None
             self.input.click(*fresh.center, pause=0.5, rand=False)
             frame = self._frame()
-            if research_dialog_matches(frame, fresh):
-                pass
-            else:
-                pass
-            point = None
+            point = self._find_resource_confirm(frame, fresh) if research_dialog_matches(frame, fresh) else None
             if (point is None or self.stop_event.is_set()):
                 if opened:
                     if not self.stop_event.is_set():

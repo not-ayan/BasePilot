@@ -54,9 +54,7 @@ class DescendantInfo:
     def display_label(self):
         indent = '    ' * self.depth
         marker = '[surface] ' if self.is_surface else ''
-        if self.width:
-            pass
-        size = f"{self.width}x{self.height}" if self.height else '—'
+        size = f"{self.width}x{self.height}" if self.width and self.height else '—'
         title = f"  \"{self.title}\"" if self.title else ''
         return f"{indent}{marker}{self.cls}  ({size})  hwnd={self.hwnd}{title}"
 
@@ -199,15 +197,7 @@ class WindowService:
                     seen.add(child_hwnd)
                     cls = self._get_class(child_hwnd)
                     size = self.window_pixel_size(child_hwnd)
-                    if size:
-                        pass
-                    else:
-                        pass
-                    if size:
-                        pass
-                    else:
-                        pass
-                    DescendantInfo(child_hwnd(cls, hwnd=self._get_title(child_hwnd), cls=size[0], title=0, width=size[1], height=0, depth=depth, is_surface=cls.upper().startswith(_CHILD_CLASS_PREFIX)))
+                    results.append(DescendantInfo(hwnd=child_hwnd, cls=cls, title=self._get_title(child_hwnd), width=size[0] if size else 0, height=size[1] if size else 0, depth=depth, is_surface=cls.upper().startswith(_CHILD_CLASS_PREFIX)))
                     walk(child_hwnd, (depth + 1))
                 return True
 
@@ -334,94 +324,38 @@ class WindowService:
         try:
             rect = wintypes.RECT()
             if not self.user32.GetWindowRect(capture_hwnd, ctypes.byref(rect)):
-                if old_bitmap and mfcDC:
-                    self.gdi32.SelectObject(mfcDC, old_bitmap)
-                if hbitmap:
-                    self.gdi32.DeleteObject(hbitmap)
-                if mfcDC:
-                    self.gdi32.DeleteDC(mfcDC)
-                if hwndDC:
-                    self.user32.ReleaseDC(capture_hwnd, hwndDC)
-                    return None
                 return None
             width = rect.right - rect.left
             height = rect.bottom - rect.top
             if width <= 0 or height <= 0:
-                if old_bitmap and mfcDC:
-                    self.gdi32.SelectObject(mfcDC, old_bitmap)
-                if hbitmap:
-                    self.gdi32.DeleteObject(hbitmap)
-                if mfcDC:
-                    self.gdi32.DeleteDC(mfcDC)
-                if hwndDC:
-                    self.user32.ReleaseDC(capture_hwnd, hwndDC)
-                    return None
                 return None
             hwndDC = self.user32.GetWindowDC(capture_hwnd)
             if not hwndDC:
-                if old_bitmap and mfcDC:
-                    self.gdi32.SelectObject(mfcDC, old_bitmap)
-                if hbitmap:
-                    self.gdi32.DeleteObject(hbitmap)
-                if mfcDC:
-                    self.gdi32.DeleteDC(mfcDC)
-                if hwndDC:
-                    self.user32.ReleaseDC(capture_hwnd, hwndDC)
-                    return None
                 return None
             mfcDC = self.gdi32.CreateCompatibleDC(hwndDC)
             if not mfcDC:
-                if old_bitmap and mfcDC:
-                    self.gdi32.SelectObject(mfcDC, old_bitmap)
-                if hbitmap:
-                    self.gdi32.DeleteObject(hbitmap)
-                if mfcDC:
-                    self.gdi32.DeleteDC(mfcDC)
-                if hwndDC:
-                    self.user32.ReleaseDC(capture_hwnd, hwndDC)
-                    return None
                 return None
             hbitmap = self.gdi32.CreateCompatibleBitmap(hwndDC, width, height)
             if not hbitmap:
-                if old_bitmap and mfcDC:
-                    self.gdi32.SelectObject(mfcDC, old_bitmap)
-                if hbitmap:
-                    self.gdi32.DeleteObject(hbitmap)
-                if mfcDC:
-                    self.gdi32.DeleteDC(mfcDC)
-                if hwndDC:
-                    self.user32.ReleaseDC(capture_hwnd, hwndDC)
-                    return None
                 return None
             old_bitmap = self.gdi32.SelectObject(mfcDC, hbitmap)
-            if (not old_bitmap or old_bitmap(ctypes.c_void_p, -1).value):
-                old_bitmap = None
-                if old_bitmap and mfcDC:
-                    self.gdi32.SelectObject(mfcDC, old_bitmap)
-                if hbitmap:
-                    self.gdi32.DeleteObject(hbitmap)
-                if mfcDC:
-                    self.gdi32.DeleteDC(mfcDC)
-                if hwndDC:
-                    self.user32.ReleaseDC(capture_hwnd, hwndDC)
-                    return None
-                return None
             PW_RENDERFULLCONTENT = 2
             if not self.user32.PrintWindow(capture_hwnd, mfcDC, PW_RENDERFULLCONTENT):
-                if old_bitmap and mfcDC:
-                    self.gdi32.SelectObject(mfcDC, old_bitmap)
-                if hbitmap:
-                    self.gdi32.DeleteObject(hbitmap)
-                if mfcDC:
-                    self.gdi32.DeleteDC(mfcDC)
-                if hwndDC:
-                    self.user32.ReleaseDC(capture_hwnd, hwndDC)
-                    return None
                 return None
-            self.gdi32.SelectObject(mfcDC, old_bitmap)
-            old_bitmap = None
             class BITMAPINFOHEADER(ctypes.Structure):
-                _fields_ = [('biSize', wintypes.DWORD), ('biWidth', ctypes.c_long), ('biHeight', ctypes.c_long), ('biPlanes', wintypes.WORD), ('biBitCount', wintypes.WORD), ('biCompression', wintypes.DWORD), ('biSizeImage', wintypes.DWORD), ('biXPelsPerMeter', ctypes.c_long), ('biYPelsPerMeter', ctypes.c_long), ('biClrUsed', wintypes.DWORD), ('biClrImportant', wintypes.DWORD)]
+                _fields_ = [
+                    ('biSize', wintypes.DWORD),
+                    ('biWidth', ctypes.c_long),
+                    ('biHeight', ctypes.c_long),
+                    ('biPlanes', wintypes.WORD),
+                    ('biBitCount', wintypes.WORD),
+                    ('biCompression', wintypes.DWORD),
+                    ('biSizeImage', wintypes.DWORD),
+                    ('biXPelsPerMeter', ctypes.c_long),
+                    ('biYPelsPerMeter', ctypes.c_long),
+                    ('biClrUsed', wintypes.DWORD),
+                    ('biClrImportant', wintypes.DWORD)
+                ]
 
             bmi = BITMAPINFOHEADER()
             bmi.biSize = ctypes.sizeof(BITMAPINFOHEADER)
@@ -430,26 +364,18 @@ class WindowService:
             bmi.biPlanes = 1
             bmi.biBitCount = 32
             bmi.biCompression = 0
-            buf_size = ((width * height) * 4)
+            buf_size = width * height * 4
             buffer = (ctypes.c_byte * buf_size)()
             if self.gdi32.GetDIBits(hwndDC, hbitmap, 0, height, ctypes.byref(buffer), ctypes.byref(bmi), 0) != height:
-                if old_bitmap and mfcDC:
-                    self.gdi32.SelectObject(mfcDC, old_bitmap)
-                if hbitmap:
-                    self.gdi32.DeleteObject(hbitmap)
-                if mfcDC:
-                    self.gdi32.DeleteDC(mfcDC)
-                if hwndDC:
-                    self.user32.ReleaseDC(capture_hwnd, hwndDC)
-                    return None
                 return None
             img = Image.frombuffer('RGBA', (width, height), bytes(buffer), 'raw', 'BGRA', 0, 1)
             frame = np.array(img)
             frame = cv2.cvtColor(frame, cv2.COLOR_RGBA2BGR) if frame.shape[2] == 4 else cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
-            if np.any(frame):
-                pass
-            else:
-                pass
+            return frame if np.any(frame) else None
+        except Exception as e:
+            logger.error(f"Screenshot failed: {e}")
+            return None
+        finally:
             if old_bitmap and mfcDC:
                 self.gdi32.SelectObject(mfcDC, old_bitmap)
             if hbitmap:
@@ -458,17 +384,4 @@ class WindowService:
                 self.gdi32.DeleteDC(mfcDC)
             if hwndDC:
                 self.user32.ReleaseDC(capture_hwnd, hwndDC)
-                return None
-        except Exception as e:
-            logger.error(f"Screenshot failed: {e}")
-        if old_bitmap and mfcDC:
-            self.gdi32.SelectObject(mfcDC, old_bitmap)
-        if hbitmap:
-            self.gdi32.DeleteObject(hbitmap)
-        if mfcDC:
-            self.gdi32.DeleteDC(mfcDC)
-        if hwndDC:
-            self.user32.ReleaseDC(capture_hwnd, hwndDC)
-            return None
-        return None
 

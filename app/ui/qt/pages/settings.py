@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 from typing import List, Optional
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QListWidget,
+    QListWidgetItem, QMainWindow, QScrollArea, QSpinBox, QVBoxLayout, QWidget
+)
 from app.config import resolve_aspect_key
 from app.services.display import DisplayService
 from app.services.window import DescendantInfo, WindowCandidate, WindowService
@@ -13,7 +17,14 @@ from app.ui.qt.template_capture import TemplateCaptureDialog
 from app.ui.qt.theme import SPACING, TOKENS
 from app.ui.qt.widgets import Card, PageTitle, SectionTitle, ToggleSwitch, neutral_button, primary_button
 from app.utils.logger import setup_logger
-from app.utils.profile_settings_store import ATTACK_MAX_SKIPS_MAX, ATTACK_MIN_LOOT_K_MAX, CLAN_MIN_ELIXIR_K_MAX, CLAN_DONATE_COUNT_MAX, CLAN_DONATE_INTERVAL_M_MAX, CLAN_DONATE_INTERVAL_M_MIN, CLAN_REQUEST_INTERVAL_M_MAX, CLAN_REQUEST_INTERVAL_M_MIN, EARTHQUAKE_METHOD_OPTIONS, RESERVE_BUILDERS_MAX, WALL_UPGRADE_THRESHOLD_M_MAX, ProfileSettings, load_profile_settings, save_profile_settings
+from app.utils.profile_settings_store import (
+    ATTACK_MAX_SKIPS_MAX, ATTACK_MIN_LOOT_K_MAX, CLAN_MIN_ELIXIR_K_MAX,
+    CLAN_DONATE_COUNT_MAX, CLAN_DONATE_INTERVAL_M_MAX, CLAN_DONATE_INTERVAL_M_MIN,
+    CLAN_REQUEST_INTERVAL_M_MAX, CLAN_REQUEST_INTERVAL_M_MIN, EARTHQUAKE_METHOD_OPTIONS,
+    RESERVE_BUILDERS_MAX, WALL_UPGRADE_THRESHOLD_M_MAX, MIN_GOLD_K_MAX, MIN_ELIXIR_K_MAX,
+    MIN_DARK_ELIXIR_MAX, MAX_NEXT_SKIPS_MAX, BATTLE_END_DELAY_MAX, ProfileSettings,
+    load_profile_settings, save_profile_settings
+)
 from app.utils.window_settings_store import clear_window_selection, load_window_selection, save_window_selection
 logger = setup_logger('SettingsPage')
 CLAN_TROOP_CHOICES = (('Auto (first troop found)', 'auto'), ('Valkyries', 'valkyries'), ('Sneaky Goblins', 'sneaky goblins'), ('Super Minions', 'super minions'), ('Edrags', 'edrags'))
@@ -144,50 +155,80 @@ class SettingsPage(QWidget):
         return card
 
     def _build_loot_filter_card(self):
-        """Minimum loot a base must hold before the bot spends an army on it."""
+        """Matchmaking & attack loot filters."""
         card = Card()
-        card.card_layout.addWidget(SectionTitle('Minimum loot to attack'))
-        hint = QLabel('On the battle-prep screen the bot reads how much loot the base holds and presses Next while it is under these amounts, so an army is never spent on a 40k base. Needs OCR (Tesseract) and a captured nextbase.png — without either it attacks every base and says so in the log. Set both to 0 to attack anything.')
-        hint.setWordWrap(True)
-        hint.setStyleSheet(f"color: {TOKENS['text_muted']};")
-        card.card_layout.addWidget(hint)
-        gold_row = QHBoxLayout()
-        self._attack_min_gold = QSpinBox()
-        self._attack_min_gold.setRange(0, ATTACK_MIN_LOOT_K_MAX)
-        self._attack_min_gold.setSingleStep(50)
-        self._attack_min_gold.setSuffix('k')
-        self._attack_min_gold.setSpecialValueText('any')
-        self._attack_min_gold.setFixedWidth(88)
-        gold_row.addWidget(self._attack_min_gold)
-        gold_unit = QLabel('gold')
-        gold_unit.setStyleSheet(f"color: {TOKENS['text_muted']};")
-        gold_row.addWidget(gold_unit)
-        gold_row.addStretch()
-        card.card_layout.addLayout(gold_row)
-        elixir_row = QHBoxLayout()
-        self._attack_min_elixir = QSpinBox()
-        self._attack_min_elixir.setRange(0, ATTACK_MIN_LOOT_K_MAX)
-        self._attack_min_elixir.setSingleStep(50)
-        self._attack_min_elixir.setSuffix('k')
-        self._attack_min_elixir.setSpecialValueText('any')
-        self._attack_min_elixir.setFixedWidth(88)
-        elixir_row.addWidget(self._attack_min_elixir)
-        elixir_unit = QLabel('elixir')
-        elixir_unit.setStyleSheet(f"color: {TOKENS['text_muted']};")
-        elixir_row.addWidget(elixir_unit)
-        elixir_row.addStretch()
-        card.card_layout.addLayout(elixir_row)
-        skips_row = QHBoxLayout()
-        self._attack_max_skips = QSpinBox()
-        self._attack_max_skips.setRange(0, ATTACK_MAX_SKIPS_MAX)
-        self._attack_max_skips.setFixedWidth(88)
-        skips_row.addWidget(self._attack_max_skips)
-        skips_unit = QLabel('bases skipped per raid at most — every Next costs another search fee')
-        skips_unit.setWordWrap(True)
-        skips_unit.setStyleSheet(f"color: {TOKENS['text_muted']};")
-        skips_row.addWidget(skips_unit)
-        skips_row.addStretch()
-        card.card_layout.addLayout(skips_row)
+        card.card_layout.addWidget(SectionTitle('Matchmaking & Attack Settings'))
+        filter_hint = QLabel('Automatically reads available raid loot during Home Village matchmaking and clicks "Next" until a target meeting your criteria is found. Set amounts to 0 to attack without skipping.')
+        filter_hint.setWordWrap(True)
+        filter_hint.setStyleSheet(f"color: {TOKENS['text_muted']};")
+        card.card_layout.addWidget(filter_hint)
+
+        grid = QGridLayout()
+        grid.setSpacing(SPACING['sm'])
+
+        # Loot Match Condition
+        grid.addWidget(QLabel('Match Priority:'), 0, 0)
+        self._loot_match_combo = QComboBox()
+        self._loot_match_combo.addItem('Match Any (Gold OR Elixir OR DE)', 'any')
+        self._loot_match_combo.addItem('Match All (Gold AND Elixir AND DE)', 'all')
+        grid.addWidget(self._loot_match_combo, 0, 1)
+
+        # Min Gold
+        grid.addWidget(QLabel('Minimum Gold:'), 1, 0)
+        self._min_gold_spin = QSpinBox()
+        self._min_gold_spin.setRange(0, MIN_GOLD_K_MAX)
+        self._min_gold_spin.setSingleStep(50)
+        self._min_gold_spin.setSuffix('k')
+        self._min_gold_spin.setFixedWidth(100)
+        grid.addWidget(self._min_gold_spin, 1, 1)
+
+        # Min Elixir
+        grid.addWidget(QLabel('Minimum Elixir:'), 2, 0)
+        self._min_elixir_spin = QSpinBox()
+        self._min_elixir_spin.setRange(0, MIN_ELIXIR_K_MAX)
+        self._min_elixir_spin.setSingleStep(50)
+        self._min_elixir_spin.setSuffix('k')
+        self._min_elixir_spin.setFixedWidth(100)
+        grid.addWidget(self._min_elixir_spin, 2, 1)
+
+        # Min Dark Elixir with Toggle
+        grid.addWidget(QLabel('Minimum Dark Elixir:'), 3, 0)
+        de_layout = QHBoxLayout()
+        self._de_toggle = ToggleSwitch('')
+        self._min_dark_elixir_spin = QSpinBox()
+        self._min_dark_elixir_spin.setRange(0, MIN_DARK_ELIXIR_MAX)
+        self._min_dark_elixir_spin.setSingleStep(500)
+        self._min_dark_elixir_spin.setFixedWidth(100)
+        self._de_toggle.toggled.connect(lambda checked: self._min_dark_elixir_spin.setEnabled(checked))
+        de_layout.addWidget(self._de_toggle)
+        de_layout.addWidget(self._min_dark_elixir_spin)
+        de_layout.addStretch()
+        grid.addLayout(de_layout, 3, 1)
+
+        # Max Next Skips
+        grid.addWidget(QLabel('Max Next Skips:'), 4, 0)
+        self._max_skips_spin = QSpinBox()
+        self._max_skips_spin.setRange(1, MAX_NEXT_SKIPS_MAX)
+        self._max_skips_spin.setSingleStep(5)
+        self._max_skips_spin.setFixedWidth(100)
+        grid.addWidget(self._max_skips_spin, 4, 1)
+
+        # Battle End Delay (Post-1-Star Delay)
+        grid.addWidget(QLabel('Post-1-Star Loot Delay:'), 5, 0)
+        self._battle_delay_spin = QSpinBox()
+        self._battle_delay_spin.setRange(0, BATTLE_END_DELAY_MAX)
+        self._battle_delay_spin.setSingleStep(5)
+        self._battle_delay_spin.setSuffix('s')
+        self._battle_delay_spin.setFixedWidth(100)
+        grid.addWidget(self._battle_delay_spin, 5, 1)
+
+        card.card_layout.addLayout(grid)
+
+        delay_hint = QLabel('Post-1-Star Loot Delay: Once 1 Star is scored (End Battle appears), wait this many extra seconds for troops to clean up additional loot before clicking End Battle. Set to 0 to exit instantly upon 1 Star.')
+        delay_hint.setWordWrap(True)
+        delay_hint.setStyleSheet(f"color: {TOKENS['text_muted']};")
+        card.card_layout.addWidget(delay_hint)
+
         btn_row = QHBoxLayout()
         btn_save = primary_button('Save', parent=card)
         btn_save.clicked.connect(self._on_save)
@@ -426,11 +467,7 @@ class SettingsPage(QWidget):
         self._wall_threshold.setValue(settings.wall_upgrade_threshold_m)
         self._reserve_builders.setValue(settings.reserve_builders)
         self._upgrade_order.setCurrentIndex(1 if settings.upgrade_order == 'cheapest' else 0)
-        if settings.clan_chat_point:
-            pass
-        else:
-            pass
-        self._clan_chat_point = None
+        self._clan_chat_point = settings.clan_chat_point
         self._clan_chat_point_aspect = settings.clan_chat_point_aspect
         self._update_chat_point_label()
         self._clan_dry_run.setChecked(bool(settings.clan_dry_run))
@@ -441,25 +478,47 @@ class SettingsPage(QWidget):
         self._clan_donate_interval.setValue(settings.clan_donate_interval_m)
         self._clan_request_interval.setValue(settings.clan_request_interval_m)
         self._update_clan_templates_label()
-        self._attack_min_gold.setValue(settings.attack_min_gold_k)
-        self._attack_min_elixir.setValue(settings.attack_min_elixir_k)
-        self._attack_max_skips.setValue(settings.attack_max_skips)
+        self._min_gold_spin.setValue(settings.min_gold_k)
+        self._min_elixir_spin.setValue(settings.min_elixir_k)
+        self._min_dark_elixir_spin.setValue(settings.min_dark_elixir)
+        self._de_toggle.setChecked(settings.filter_dark_elixir)
+        self._min_dark_elixir_spin.setEnabled(settings.filter_dark_elixir)
+        self._max_skips_spin.setValue(settings.max_next_skips)
+        self._battle_delay_spin.setValue(settings.battle_end_delay_s)
+        self._loot_match_combo.setCurrentIndex(1 if getattr(settings, 'loot_match_condition', 'any') == 'all' else 0)
 
     def _on_save(self):
-        if self._upgrade_order.currentIndex() == 1:
-            pass
-        else:
-            pass
-        save_profile_settings(ProfileSettings(self._earthquake.currentText(), earthquake_method=self._wall_threshold.value(), wall_upgrade_threshold_m=self._reserve_builders.value(), reserve_builders='cheapest', upgrade_order='priciest', clan_dry_run=self._clan_dry_run.isChecked(), clan_chat_point=self._clan_chat_point, clan_chat_point_aspect=self._clan_chat_point_aspect, clan_donate_troop=CLAN_TROOP_CHOICES[max(0, self._clan_troop.currentIndex())][1], clan_donate_count=self._clan_donate_count.value(), clan_min_elixir_k=self._clan_min_elixir.value(), clan_donate_interval_m=self._clan_donate_interval.value(), clan_request_interval_m=self._clan_request_interval.value(), attack_min_gold_k=self._attack_min_gold.value(), attack_min_elixir_k=self._attack_min_elixir.value(), attack_max_skips=self._attack_max_skips.value()))
+        save_profile_settings(ProfileSettings(
+            earthquake_method=self._earthquake.currentText(),
+            wall_upgrade_threshold_m=self._wall_threshold.value(),
+            reserve_builders=self._reserve_builders.value(),
+            upgrade_order='cheapest' if self._upgrade_order.currentIndex() == 1 else 'priciest',
+            clan_dry_run=self._clan_dry_run.isChecked(),
+            clan_chat_point=self._clan_chat_point,
+            clan_chat_point_aspect=self._clan_chat_point_aspect,
+            clan_donate_troop=CLAN_TROOP_CHOICES[max(0, self._clan_troop.currentIndex())][1],
+            clan_donate_count=self._clan_donate_count.value(),
+            clan_min_elixir_k=self._clan_min_elixir.value(),
+            clan_donate_interval_m=self._clan_donate_interval.value(),
+            clan_request_interval_m=self._clan_request_interval.value(),
+            attack_min_gold_k=self._min_gold_spin.value(),
+            attack_min_elixir_k=self._min_elixir_spin.value(),
+            attack_max_skips=self._max_skips_spin.value(),
+            min_gold_k=self._min_gold_spin.value(),
+            min_elixir_k=self._min_elixir_spin.value(),
+            min_dark_elixir=self._min_dark_elixir_spin.value() if self._de_toggle.isChecked() else 0,
+            filter_dark_elixir=self._de_toggle.isChecked(),
+            max_next_skips=self._max_skips_spin.value(),
+            battle_end_delay_s=self._battle_delay_spin.value(),
+            loot_match_condition='all' if self._loot_match_combo.currentIndex() == 1 else 'any'
+        ))
         self._flash_status_bar('Saved')
 
     def _selected_candidate(self):
         row = self._window_list.currentRow()
         if 0 <= row < len(self._candidates):
-            pass
-        else:
-            return None
-        return self._candidates[row]
+            return self._candidates[row]
+        return None
 
     def _update_window_buttons(self):
         cand = self._selected_candidate()

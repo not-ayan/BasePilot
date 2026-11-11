@@ -460,17 +460,13 @@ def parse_builder_menu(frame, initial_section='', *, batch_labels=False, target=
             value, bbox = _segment_value_and_bbox(seg)
             if (value is None or (value % 100) != 0):
                 continue
-            if _MIN_COST_VALUE <= value:
-                if not value <= _MAX_COST_VALUE:
-                    pass
-            else:
-                pass
-            continue
+            if not (_MIN_COST_VALUE <= value <= _MAX_COST_VALUE):
+                continue
             bx, _by, bw, _bh = bbox
             if (bx < cost_x_min or (bx + bw) > cost_x_max):
                 continue
             costs.append(((bbox[1] + (bbox[3] * 0.5)), value, bbox))
-            continue
+            break
     infos = []
     section = initial_section or ''
     for line in lines:
@@ -634,7 +630,8 @@ def _new_build_chip_fractions(frame):
         for floor, upscale in ((210, 4), (180, 4), (235, 4), (180, 8)):
             words = VisionService.find_words_ocr(frame, region=region, roi_upscale=upscale, white_text=True, brightness_floor=floor, tesseract_config='--psm 7 -c tessedit_char_whitelist=0123456789/')
             if words:
-                if any((((not math.isfinite(float(getattr(w, 'confidence', -1)))) or 40 < 5) for w in words if index == 0)):
+                min_conf = 40 if index == 0 else 50
+                if any((not math.isfinite(float(getattr(w, 'confidence', -1))) or float(getattr(w, 'confidence', 0)) < min_conf) for w in words):
                     continue
             text = ''.join((w.text.strip() for w in sorted(words, key=(lambda w: w.left))))
             match = re.fullmatch('([0-6])/([1-6])', text)
@@ -643,11 +640,8 @@ def _new_build_chip_fractions(frame):
             free, total = map(int, match.groups())
             if not free <= total:
                 continue
-            if index == 0:
-                pass
-            else:
-                pass
-            if not 6 <= 2:
+            max_total = 6 if index == 0 else 2
+            if not total <= max_total:
                 continue
             votes.append((free, total))
         agreed = next((value for value in votes if votes.count(value) >= 2), None)

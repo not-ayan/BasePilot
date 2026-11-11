@@ -3,14 +3,20 @@
 
 from __future__ import annotations
 from typing import Callable, List, Optional
+from pathlib import Path
 from PySide6.QtCore import QSettings, Qt, QTimer
-from PySide6.QtWidgets import QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QScrollArea, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtWidgets import (
+    QApplication, QButtonGroup, QFileDialog, QGridLayout, QHBoxLayout,
+    QLabel, QMessageBox, QScrollArea, QSpinBox, QVBoxLayout, QWidget
+)
 from app.config import check_game_window_aspect_for_start
 from app.ui.qt._constants import ATTACK_STRATEGIES, BUILDER_BASE_ATTACK_STRATEGIES, BUILDER_BASE_ATTACK_STRATEGIES_UNDER_DEV, BUILDER_BASE_PRIORITISE_LABELS
 from app.ui.qt.bot_controller import BotController
 from app.ui.qt.dialogs import RankedAttackConfirmDialog, show_bb_prioritise_help, show_error, show_under_development
 from app.ui.qt.theme import SPACING, TOKENS
 from app.ui.qt.widgets import Card, HelpButton, SectionTitle, StepperButton, ToggleSwitch, chip_button, danger_button, neutral_button, primary_button, segment_button
+from app.utils.common import ensure_dir, get_user_app_data_dir
 from app.utils.player_list_store import PlayerEntry, load_players
 
 class RunPage(QWidget):
@@ -103,7 +109,82 @@ class RunPage(QWidget):
             self._strategy_group.addButton(btn, i)
             row.addWidget(btn)
         card.card_layout.addLayout(row)
+        secondary_row = QHBoxLayout()
+        self._use_secondary_troop = ToggleSwitch('Use secondary troop', parent=card)
+        self._use_secondary_troop.toggled.connect(self._on_secondary_troop_toggle)
+        secondary_row.addWidget(self._use_secondary_troop)
+        card.card_layout.addLayout(secondary_row)
+        image_row = QHBoxLayout()
+        self._secondary_image_preview = QLabel('No troop image')
+        self._secondary_image_preview.setObjectName('SecondaryTroopPreview')
+        self._secondary_image_preview.setFixedSize(54, 54)
+        self._secondary_image_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._secondary_image_preview.setStyleSheet(f"background: {TOKENS['sidebar']}; border: 1px solid {TOKENS['border_hi']}; border-radius: 6px;")
+        image_row.addWidget(self._secondary_image_preview)
+        self._secondary_upload = neutral_button('Upload image', parent=card)
+        self._secondary_upload.clicked.connect(self._select_secondary_image)
+        image_row.addWidget(self._secondary_upload)
+        self._secondary_paste = neutral_button('Paste image', parent=card)
+        self._secondary_paste.clicked.connect(self._paste_secondary_image)
+        image_row.addWidget(self._secondary_paste)
+        self._secondary_image_hint = QLabel('Use a tight crop of the troop icon from the deploy bar.')
+        self._secondary_image_hint.setWordWrap(True)
+        self._secondary_image_hint.setStyleSheet(f"color: {TOKENS['text_muted']};")
+        image_row.addWidget(self._secondary_image_hint, 1)
+        image_row.addWidget(SectionTitle('Troops to deploy'))
+        self._secondary_count = QSpinBox()
+        self._secondary_count.setObjectName('SecondaryTroopCount')
+        self._secondary_count.setRange(1, 100)
+        self._secondary_count.setValue(12)
+        self._secondary_count.setFixedSize(64, 28)
+        self._secondary_count.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        image_row.addWidget(self._secondary_count)
+        card.card_layout.addLayout(image_row)
+        self._on_secondary_troop_toggle(False)
         return card
+
+    @staticmethod
+    def _secondary_image_path():
+        return get_user_app_data_dir() / 'secondary_troop.png'
+
+    def _on_secondary_troop_toggle(self, enabled):
+        for widget in (self._secondary_upload, self._secondary_paste, self._secondary_count):
+            widget.setEnabled(bool(enabled))
+
+    def _show_secondary_image(self):
+        path = self._secondary_image_path()
+        image = QImage(str(path)) if path.is_file() else QImage()
+        if image.isNull():
+            self._secondary_image_preview.setPixmap(QPixmap())
+            self._secondary_image_preview.setText('No troop image')
+            return False
+        self._secondary_image_preview.setText('')
+        self._secondary_image_preview.setPixmap(QPixmap.fromImage(image).scaled(48, 48, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        return True
+
+    def _save_secondary_image(self, image):
+        if image is None or image.isNull():
+            show_error(self.window(), 'Secondary troop', 'The selected image could not be read.')
+            return False
+        ensure_dir(self._secondary_image_path().parent)
+        image = image.convertToFormat(QImage.Format.Format_RGB32)
+        if not image.save(str(self._secondary_image_path()), 'PNG'):
+            show_error(self.window(), 'Secondary troop', 'Could not save the troop image.')
+            return False
+        self._show_secondary_image()
+        return True
+
+    def _select_secondary_image(self):
+        filename, _ = QFileDialog.getOpenFileName(self, 'Select secondary troop image', '', 'Images (*.png *.jpg *.jpeg *.bmp *.webp)')
+        if filename:
+            self._save_secondary_image(QImage(filename))
+
+    def _paste_secondary_image(self):
+        image = QApplication.clipboard().image()
+        if image.isNull():
+            show_error(self.window(), 'Secondary troop', 'The clipboard does not contain an image. Copy a troop icon image first.')
+            return
+        self._save_secondary_image(image)
 
     def _build_bb_attack_card(self):
         card = Card()
@@ -298,7 +379,10 @@ class RunPage(QWidget):
 
     @staticmethod
     def _fmt_amount(value):
-        value = int(value)
+        try:
+            value = int(value or 0)
+        except (ValueError, TypeError):
+            return "0"
         if value >= 1000000:
             return f"{(value / 1000000):.1f}M"
         if value >= 10000:
@@ -333,8 +417,14 @@ class RunPage(QWidget):
             return None
 
     def _on_loot_changed(self, gold, elixir, dark, elapsed):
-        self._raid_totals = (int(gold), int(elixir), int(dark))
-        self._raid_elapsed = float(elapsed)
+        try:
+            self._raid_totals = (int(gold or 0), int(elixir or 0), int(dark or 0))
+        except (ValueError, TypeError):
+            self._raid_totals = (0, 0, 0)
+        try:
+            self._raid_elapsed = float(elapsed or 0)
+        except (ValueError, TypeError):
+            self._raid_elapsed = 0.0
         self._render_raid_loot()
 
     def _render_raid_loot(self):
@@ -346,8 +436,12 @@ class RunPage(QWidget):
             self._stat_loot_rate.setText('—')
             self._stat_raid_results.setText('—')
             return None
-        finished = int(state.get('finished', 0))
-        complete = int(state.get('complete', 0))
+        try:
+            finished = int(state.get('finished', 0) or 0)
+            complete = int(state.get('complete', 0) or 0)
+        except (ValueError, TypeError):
+            finished = 0
+            complete = 0
         missing = state.get('missing', [0, 0, 0])
         known = state.get('known', [(finished - value) for value in missing])
         self._stat_raid_results.setText(f"{complete} / {finished} complete")
@@ -469,12 +563,8 @@ Do you want to continue?""", (QMessageBox.StandardButton.Yes | QMessageBox.Stand
 
     def _get_auto_upgrade_mode(self):
         checked_id = self._auto_upgrade_group.checkedId()
-        if 0 <= checked_id:
-            if checked_id < len(self._AUTO_UPGRADE_LABELS):
-                pass
-        else:
-            return 'off'
-        return self._AUTO_UPGRADE_LABELS[checked_id][1]
+        if 0 <= checked_id < len(self._AUTO_UPGRADE_LABELS):
+            return self._AUTO_UPGRADE_LABELS[checked_id][1]
         return 'off'
 
     def _set_auto_upgrade_mode(self, mode):
@@ -494,12 +584,12 @@ Do you want to continue?""", (QMessageBox.StandardButton.Yes | QMessageBox.Stand
         self._auto_request.setChecked(self._settings.value('run/autoRequest', False, type=bool))
         self._until_maxed.setChecked(self._settings.value('run/untilMaxed', False, type=bool))
         minutes = self._settings.value('run/minutes', 15, type=int)
-        if 1 <= minutes:
-            if minutes <= 999:
-                pass
-        else:
-            return None
-        self._minutes_spin.setValue(minutes)
+        if 1 <= minutes <= 999:
+            self._minutes_spin.setValue(minutes)
+        self._use_secondary_troop.setChecked(self._settings.value('run/useSecondaryTroop', False, type=bool))
+        self._secondary_count.setValue(self._settings.value('run/secondaryTroopCount', 12, type=int))
+        self._show_secondary_image()
+        self._on_secondary_troop_toggle(self._use_secondary_troop.isChecked())
 
     def _save_choices(self):
         self._settings.setValue('run/autoUpgrade', self._get_auto_upgrade_mode())
@@ -508,6 +598,8 @@ Do you want to continue?""", (QMessageBox.StandardButton.Yes | QMessageBox.Stand
         self._settings.setValue('run/autoRequest', self._auto_request.isChecked())
         self._settings.setValue('run/untilMaxed', self._until_maxed.isChecked())
         self._settings.setValue('run/minutes', self._minutes_spin.value())
+        self._settings.setValue('run/useSecondaryTroop', self._use_secondary_troop.isChecked())
+        self._settings.setValue('run/secondaryTroopCount', self._secondary_count.value())
 
     def _get_minutes(self):
         return self._minutes_spin.value()
@@ -536,8 +628,10 @@ Open Player list… to edit.""")
         until_maxed = ((not builder_base) and (not star_bonus) and multi_arg is None and self._until_maxed.isChecked())
         if star_bonus:
             mins = 5
+        elif until_maxed:
+            mins = 0
         else:
-            mins = 0 if until_maxed else self._get_minutes()
+            mins = self._get_minutes()
             if mins <= 0 or mins > 999:
                 show_error(self.window(), 'Error', 'Invalid time duration. Enter 1-999 minutes.')
                 return None
@@ -548,24 +642,29 @@ Open Player list… to edit.""")
                 return None
         if builder_base and self._get_bb_prioritise() == 'elixir' and not self._confirm_bb_elixir_prioritise():
             return None
+        secondary_template = ''
+        if not builder_base and self._use_secondary_troop.isChecked():
+            secondary_image = self._secondary_image_path()
+            if not secondary_image.is_file():
+                show_error(self.window(), 'Secondary troop', 'Upload or paste a troop icon image before starting with secondary troop enabled.')
+                return None
+            secondary_template = str(secondary_image)
         self._save_choices()
-        if builder_base:
-            pass
-        else:
-            pass
-        if builder_base:
-            pass
-        else:
-            pass
-        if builder_base:
-            pass
-        else:
-            pass
-        if builder_base:
-            pass
-        else:
-            pass
-        star_bonus(ranked_fill, method=False, minutes=self._upgrade_walls.isChecked(), star_bonus=multi_arg, ranked_fill=builder_base, upgrade_walls=self._get_bb_prioritise(), multi_run_players='both', builder_base='off', loot_prioritise=self._get_auto_upgrade_mode(), auto_upgrade=False, auto_donate=self._auto_donate.isChecked(), auto_request=False if builder_base else self._auto_request.isChecked())
+        self._controller.start(
+            method=method,
+            minutes=mins,
+            star_bonus=star_bonus,
+            ranked_fill=ranked_fill,
+            upgrade_walls=False if builder_base else self._upgrade_walls.isChecked(),
+            multi_run_players=multi_arg,
+            builder_base=builder_base,
+            loot_prioritise=self._get_bb_prioritise() if builder_base else 'both',
+            auto_upgrade='off' if builder_base else self._get_auto_upgrade_mode(),
+            auto_donate=False if builder_base else self._auto_donate.isChecked(),
+            auto_request=False if builder_base else self._auto_request.isChecked(),
+            secondary_troop_template=secondary_template,
+            secondary_troop_count=self._secondary_count.value(),
+        )
 
     def is_star_bonus_enabled(self):
         return self._star_bonus.isChecked()

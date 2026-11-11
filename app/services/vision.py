@@ -758,11 +758,14 @@ try:
                     return True
             if fuzzy_min_ratio is not None:
                 if match_alnum_only:
-                    pass
+                    cr = re.sub('[^a-z0-9]', '', r.lower())
+                    cq = re.sub('[^a-z0-9]', '', query_norm.lower())
                 elif case_sensitive:
-                    pass
-                cr = r.lower()
-                cq = re.sub('[^a-z0-9]', '', query_norm.lower()) if match_alnum_only else query_norm
+                    cr = r
+                    cq = query_norm
+                else:
+                    cr = r.lower()
+                    cq = query_norm.lower()
                 if len(cq) < 3:
                     return False
                 lo, hi = sorted((len(cr), len(cq)))
@@ -960,10 +963,11 @@ try:
                     if (math.isnan(best_any) or fc > best_any):
                         best_any = fc
                     if raw == exp:
-                        pass
-                    elif not exp or not raw == exp[-1:]:
-                        pass
-                    pri = 0
+                        pri = 2
+                    elif not exp or raw == exp[-1:]:
+                        pri = 1
+                    else:
+                        pri = 0
                     if not pri > best_pri:
                         if not pri == best_pri:
                             continue
@@ -1204,11 +1208,7 @@ try:
     """
             sw = max(1, int(screen_w))
             sh = max(1, int(screen_h))
-            if side is not None:
-                pass
-            else:
-                pass
-            s = VisionService.scaled_top_center_menu_side(sw, sh, aspect_key=aspect_key)
+            s = side if side is not None else VisionService.scaled_top_center_menu_side(sw, sh, aspect_key=aspect_key)
             rw = max(1, min(int(s), sw))
             rh = max(1, min(int(s), sh))
             x = max(0, ((sw - rw) // 2))
@@ -1448,22 +1448,28 @@ try:
                     mask = cv2.inRange(enlarged, (floor, floor, floor), (255, 255, 255))
                     padded = cv2.copyMakeBorder((255 - mask), 15, 15, 15, 15, cv2.BORDER_CONSTANT, value=255)
                     words = VisionService.find_words_ocr(cv2.cvtColor(padded, cv2.COLOR_GRAY2BGR), preprocess=False, tesseract_config='--psm 7')
+                    if not words:
+                        continue
                     tokens = [word.text.strip().strip(((chr(34) + chr(39)) + '.,:;')) for word in sorted((words or ()), key=(lambda w: w.left))]
-                    if tokens:
-                        if any(((not re.fullmatch('[0-9BSOIl]+', token)) for token in tokens)):
-                            continue
+                    tokens = [t for t in tokens if t]
+                    if not tokens:
+                        continue
+                    if any(((not re.fullmatch('[0-9BSOIl]+', token)) for token in tokens)):
+                        continue
                     if any((((not math.isfinite(float(word.confidence))) or word.confidence < 40) for word in words)):
                         continue
-                    value = int(''.join(tokens).translate(aliases))
-                    if index == 2:
-                        pass
-                    else:
-                        pass
-                    if 2000000 > 30000000:
+                    clean_str = ''.join(tokens).translate(aliases).strip()
+                    if not clean_str or not clean_str.isdigit():
+                        continue
+                    try:
+                        value = int(clean_str)
+                    except (ValueError, TypeError):
+                        continue
+                    max_val = 2000000 if index == 2 else 30000000
+                    if value > max_val:
                         continue
                     votes.append(value)
                     confidences.append(min((w.confidence for w in words)))
-                value
                 if not votes:
                     if allow_partial:
                         continue

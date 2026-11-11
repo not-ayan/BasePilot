@@ -17,6 +17,7 @@ from app.core.upgrade_menu import detect_build_menu, is_wall_row, parse_builder_
 from app.core.ui_navigation import find_profile_button, find_settings_button
 from app.core.village_state import read_hud_triplet_stable, read_village_state, read_village_state_stable
 from app.services.input import InputService
+from app.services.loot_ocr import LootOCR
 from app.services.vision import BOTTOM_HALF_BOT_TEMPLATES, TOP_HALF_BOT_TEMPLATES, VisionService
 from app.services.window import WindowService
 from app.utils.common import get_template_path, get_user_app_data_dir
@@ -92,6 +93,7 @@ class Bot:
         self.input = InputService(self.window, self.stop_event)
         self.vision = VisionService()
         self._battle_rewards = BattleRewards(self.window, self.input, self.stop_event)
+        self.loot_ocr = LootOCR()
         self.running = False
         self._earthquake_method = EARTHQUAKE_METHOD_CURVE
         self._loot_ledger = None
@@ -99,7 +101,7 @@ class Bot:
         self._loot_session_start_mono = 0
         self._loot_callback = None
 
-    def start(self, method, run_time_minutes, star_bonus=False, status_callback=None, loot_callback=None, multi_run_players=None, ranked_fill=False, upgrade_walls=False, earthquake_method=EARTHQUAKE_METHOD_CURVE, builder_base=False, loot_prioritise='both', wall_upgrade_threshold=0, auto_upgrade=MODE_OFF, reserve_builders=1, state_callback=None, upgrade_order=None, clan_options=None, loot_filter=None):
+    def start(self, method, run_time_minutes, star_bonus=False, status_callback=None, loot_callback=None, multi_run_players=None, ranked_fill=False, upgrade_walls=False, earthquake_method=EARTHQUAKE_METHOD_CURVE, builder_base=False, loot_prioritise='both', wall_upgrade_threshold=0, auto_upgrade=MODE_OFF, reserve_builders=1, state_callback=None, upgrade_order=None, clan_options=None, loot_filter=None, min_gold=0, min_elixir=0, min_dark_elixir=0, max_next_skips=50, battle_end_delay=20, loot_match_condition='any', secondary_troop_template='', secondary_troop_count=12):
         """Starts the bot loop. With ``multi_run_players``, runs a full session per enabled player.
     ``run_time_minutes <= 0`` (single Home Village runs only) means UNLIMITED — farm,
     upgrade and idle until the user stops the bot ("run until maxed")."""
@@ -115,41 +117,33 @@ class Bot:
         self.running = True
         self.stop_event.clear()
         unlimited = ((not star_bonus) and multi_run_players is None and (not builder_base) and int((run_time_minutes or 0)) <= 0)
-        if star_bonus:
-            pass
-        else:
-            pass
         duration = 0 if unlimited else (max(1, int(run_time_minutes)) * 60)
         mr = multi_run_players is not None
         self._loot_prioritise = loot_prioritise
         self._wall_upgrade_threshold = max(0, int((wall_upgrade_threshold or 0)))
-        if auto_upgrade in AUTO_UPGRADE_MODES:
-            pass
-        else:
-            pass
-        self._auto_upgrade_mode = MODE_OFF
+        self._auto_upgrade_mode = auto_upgrade if auto_upgrade in AUTO_UPGRADE_MODES else MODE_OFF
         self._auto_upgrade_last_scan = 0
         self._upgrade_retry_pending = False
         self._reserve_builders = max(0, int((reserve_builders or 0)))
         self._upgrade_order = upgrade_order
         self._advisor = None
         self._research_advisor = None
-        if clan_options is not None:
-            pass
-        else:
-            pass
-        self._clan_options = ClanOptions()
-        if loot_filter is not None:
-            pass
-        else:
-            pass
-        self._loot_filter = LootFilter()
+        self._clan_options = clan_options if clan_options is not None else ClanOptions()
+        self._loot_filter = loot_filter if loot_filter is not None else LootFilter()
         self._loot_filter_off = False
         self._bases_skipped = 0
         self._clan = None
         self._clan_last_donate = _CLAN_CLOCK_NEVER
         self._clan_last_request = _CLAN_CLOCK_NEVER
-        logger.info(''.join(['Bot started. Method: ', f"{method}", ', Time: ', f"""{'unlimited' if unlimited else f"{run_time_minutes}m"}""", ', StarBonus: ', f"{star_bonus}", ', MultiRun: ', f"{mr}", ', RankedFill: ', f"{ranked_fill}", ', UpgradeWalls: ', f"{upgrade_walls}", ', WallThreshold: ', f"{self._wall_upgrade_threshold}", ', AutoUpgrade: ', f"{self._auto_upgrade_mode}", ', ReserveBuilders: ', f"{self._reserve_builders}", ', Earthquake: ', f"{earthquake_method}", ', BuilderBase: ', f"{builder_base}", ', LootPrioritise: ', f"{loot_prioritise}", ', ClanDonate: ', f"{self._clan_options.donate}", ', ClanRequest: ', f"{self._clan_options.request}", ', ClanDryRun: ', f"{self._clan_options.dry_run}", ', LootFilter: ', f"{self._loot_filter.summary() if self._loot_filter.enabled else 'off'}"]))
+        self._min_gold = max(0, int(min_gold or 0))
+        self._min_elixir = max(0, int(min_elixir or 0))
+        self._min_dark_elixir = max(0, int(min_dark_elixir or 0))
+        self._max_next_skips = max(1, int(max_next_skips or 50))
+        self._battle_end_delay = max(0, int(battle_end_delay if battle_end_delay is not None else 20))
+        self._loot_match_condition = str(loot_match_condition or 'any').strip().lower()
+        self._secondary_troop_template = str(secondary_troop_template or '').strip()
+        self._secondary_troop_count = max(1, min(100, int(secondary_troop_count or 12)))
+        logger.info(f"Bot started. Method: {method}, Time: {'unlimited' if unlimited else f'{run_time_minutes}m'}, StarBonus: {star_bonus}, MultiRun: {mr}, RankedFill: {ranked_fill}, UpgradeWalls: {upgrade_walls}, WallThreshold: {self._wall_upgrade_threshold}, AutoUpgrade: {self._auto_upgrade_mode}, ReserveBuilders: {self._reserve_builders}, MinGold: {self._min_gold:,}, MinElixir: {self._min_elixir:,}, MinDE: {self._min_dark_elixir:,}, MaxSkips: {self._max_next_skips}, MatchMode: {self._loot_match_condition}, Delay: {self._battle_end_delay}s, Earthquake: {earthquake_method}, BuilderBase: {builder_base}, LootPrioritise: {loot_prioritise}, ClanDonate: {self._clan_options.donate}, ClanRequest: {self._clan_options.request}, ClanDryRun: {self._clan_options.dry_run}, LootFilter: {self._loot_filter.summary() if self._loot_filter.enabled else 'off'}")
         try:
             if multi_run_players is not None:
                 self._ensure_correct_village(builder_base=False)
@@ -203,7 +197,7 @@ class Bot:
         cb = getattr(self, '_loot_callback', None)
         if cb:
             elapsed = max(0, (time.monotonic() - float(self._loot_session_start_mono)))
-            totals = ledger.totals if ledger is not None else (0, 0, 0)
+            totals = tuple(ledger.totals) if ledger is not None else (0, 0, 0)
             cb(*(totals + (elapsed,)))
         if ledger is not None:
             self._emit_state(raid_loot=dict(ledger.summary(), supported=(not getattr(self, '_builder_base', False))))
@@ -520,20 +514,13 @@ class Bot:
                 if cb and latest is not None:
                     cb(('Upgrades: ' + latest.note))
                 if latest:
-                    pass
-                else:
-                    pass
-                if latest:
-                    pass
-                _emit_state(latest.note, note=None, builders=latest.scan.chip if latest.scan else None)
+                    self._emit_state(note=latest.note, builders=latest.scan.chip if latest.scan else None)
                 if not live or latest is None:
-                    __SENTINEL_NULL__
                     return latest
                 if latest.retryable:
                     retries += 1
                     if retries >= 3:
                         self._upgrade_retry_pending = True
-                        __SENTINEL_NULL__
                         return latest
                     if self.stop_event.wait(0.6):
                         self._check_stop()
@@ -543,7 +530,6 @@ class Bot:
                         continue
                     if latest.collecting:
                         continue
-                    __SENTINEL_NULL__
                     return latest
         except InterruptedError:
             raise
@@ -672,7 +658,10 @@ class Bot:
 
     @staticmethod
     def _fmt_resource(value):
-        value = int(value)
+        try:
+            value = int(value or 0)
+        except (ValueError, TypeError):
+            return "0"
         if value >= 1000000:
             return f"{(value / 1000000):.1f}M"
         if value >= 10000:
@@ -946,10 +935,6 @@ class Bot:
             self.input.click(awx, awy, pause=_WALL_ADD_CLICK_PAUSE, rand=False)
             new_frame, new_pair = self._wall_batch_state()
             if new_pair is None:
-                if new_frame is not None:
-                    pass
-                else:
-                    pass
                 return (frame, pair, False)
             after = self._wall_cost_signature(new_frame, new_pair)
             frame, pair = new_frame, new_pair
@@ -975,10 +960,6 @@ class Bot:
             self.input.click(rwx, rwy, pause=0.4, rand=False)
             new_frame, new_pair = self._wall_batch_state()
             if new_pair is None:
-                if new_frame is not None:
-                    pass
-                else:
-                    pass
                 return (frame, pair)
             frame, pair = new_frame, new_pair
             if pair.gold.redness < 0.2 or pair.elixir.redness < 0.2:
@@ -1125,6 +1106,7 @@ class Bot:
     def _wait_for_attack_with_nudge(self, timeout=10, error=True):
         """Poll bottom-half ``attack.png``; dismiss ``okay`` / ``exit`` popups first; else empty + scroll."""
         start = time.time()
+        next_capital_scan = 0.0
         while (time.time() - start) < timeout:
             self._check_stop()
             frame = self.window.screenshot()
@@ -1137,6 +1119,16 @@ class Bot:
                     if self.stop_event.wait(0.25):
                         return (None, None)
                 else:
+                    now = time.monotonic()
+                    if now >= next_capital_scan:
+                        next_capital_scan = now + 1.5
+                        chx, chy = self._find_capital_return_home_button(frame)
+                        if chx:
+                            logger.info('Attack wait: Capital screen detected — clicking Return Home')
+                            self.input.click(chx, chy, pause=0.3)
+                            if self.stop_event.wait(0.5):
+                                return (None, None)
+                            continue
                     sx, sy = self._match_ui_control(frame, 'surrender.png')
                     if sx:
                         logger.warning('Attack wait: live battle detected (surrender visible) — leaving it to recovery')
@@ -1169,11 +1161,7 @@ class Bot:
         if star_bonus and self._is_star_bonus_claimed():
             logger.info('Star bonus mode: no star bonus template matched on home — nothing to collect. Finishing without attacks.')
             return None
-        if duration_seconds:
-            pass
-        else:
-            pass
-        deadline = None
+        deadline = (start_time + duration_seconds) if duration_seconds else None
         self._maybe_clan_assist()
         self._maybe_auto_research()
         self._maybe_upgrade_walls(upgrade_walls)
@@ -1601,58 +1589,84 @@ class Bot:
 
     def _skip_low_loot_bases(self):
         """On the battle-prep screen: press Next while the base holds less than the
-    configured minimum loot.
-
-    Each Next costs another search fee, so the number of skips per cycle is capped
-    and the cap is the user's (Settings → Minimum loot to attack). Two things
-    deliberately fall through to attacking rather than stalling the farm loop: a
-    loot panel that cannot be read (OCR missing — the filter is an optimisation,
-    not a safety rail) and a missing Next button.
-    """
+        configured minimum loot.
+        """
+        has_user_filter = (getattr(self, '_min_gold', 0) > 0 or getattr(self, '_min_elixir', 0) > 0 or getattr(self, '_min_dark_elixir', 0) > 0)
         lf = getattr(self, '_loot_filter', None)
-        if (lf is None or not lf.enabled or getattr(self, '_loot_filter_off', False)):
+        if not has_user_filter and (lf is None or not lf.enabled or getattr(self, '_loot_filter_off', False)):
             return None
-        if not get_template_path(TEMPLATE_NEXT_BASE).exists():
-            self._loot_filter_off = True
-            msg = f"Loot filter: {TEMPLATE_NEXT_BASE} not captured — attacking every base. Capture it in Settings → Clan assist → Capture templates."
-            logger.warning(msg)
-            cb = getattr(self, '_status_callback', None)
-            if cb:
-                cb(msg)
-            return None
-        for _ in range(max(1, int(lf.max_skips))):
+
+        max_skips = getattr(self, '_max_next_skips', lf.max_skips if lf else 50)
+        cb = getattr(self, '_status_callback', None)
+        skips = 0
+
+        while True:
             self._check_stop()
-            loot = self._read_base_loot()
-            if loot is None:
-                logger.info('Loot filter: could not read this base loot (see the LootFilter lines) — attacking it')
-                return None
-            gold, elixir, dark = loot
-            if meets(loot, lf):
-                logger.info('Loot filter: base holds %s gold / %s elixir / %s dark — attacking', gold, elixir, dark)
-                return None
-            confirm = self._read_base_loot(polls=2)
-            if (confirm is None or meets(confirm, lf)):
-                logger.info('Loot filter: second read of this base disagreed (%s vs %s) — attacking it', loot, confirm)
-                return None
             frame = self.window.screenshot()
             if frame is None:
                 return None
             self._update_config_size(frame)
-            nx, ny = self.vision.find_template(frame, TEMPLATE_NEXT_BASE)
-            if not nx:
-                logger.warning('Loot filter: %s gold / %s elixir is below %s but Next was not found — attacking this base', gold, elixir, lf.summary())
+            if self.stop_event.wait(0.3):
                 return None
-            self._bases_skipped = (getattr(self, '_bases_skipped', 0) + 1)
-            logger.info('Loot filter: skipping a base with %s gold / %s elixir (want %s) — %d skipped this session', gold, elixir, lf.summary(), self._bases_skipped)
-            cb = getattr(self, '_status_callback', None)
+            frame = self.window.screenshot()
+            if frame is None:
+                return None
+
+            gold, elixir, de = self.loot_ocr.read_battle_loot(frame)
+            if gold == 0 and elixir == 0 and de == 0:
+                alt = self._read_base_loot(polls=2)
+                if alt:
+                    gold, elixir, de = alt
+
+            logger.info(f"Raid loot found: Gold={gold:,}, Elixir={elixir:,}, DE={de:,} (Target: G>={getattr(self, '_min_gold', 0):,}, E>={getattr(self, '_min_elixir', 0):,}, DE>={getattr(self, '_min_dark_elixir', 0):,})")
             if cb:
-                cb(f"Skipping base: {self._fmt_resource(gold)} gold / {self._fmt_resource(elixir)} elixir")
+                cb(f"Loot: G {gold:,} | E {elixir:,} | DE {de:,}")
+
+            if not has_user_filter and lf is not None:
+                if meets((gold, elixir, de), lf):
+                    break
+            else:
+                meets_gold = (gold >= self._min_gold) if self._min_gold > 0 else False
+                meets_elixir = (elixir >= self._min_elixir) if self._min_elixir > 0 else False
+                meets_de = (de >= self._min_dark_elixir) if self._min_dark_elixir > 0 else False
+                huge_loot = (gold >= 1500000 or elixir >= 1500000)
+
+                if getattr(self, '_loot_match_condition', 'any') == 'all':
+                    meets_loot = (self._min_gold <= 0 or meets_gold) and (self._min_elixir <= 0 or meets_elixir) and (self._min_dark_elixir <= 0 or meets_de)
+                else:
+                    meets_loot = meets_gold or meets_elixir or meets_de
+
+                if meets_loot or huge_loot:
+                    logger.info(f"Target accepted! Gold={gold:,}, Elixir={elixir:,}, DE={de:,}")
+                    if cb:
+                        cb(f"Target found: G {gold:,} | E {elixir:,}")
+                    break
+
+            skips += 1
+            if skips >= max_skips:
+                logger.warning(f"Reached max Next skips limit ({max_skips}). Attacking current base.")
+                if cb:
+                    cb(f"Max skips ({skips}) reached -> attacking")
+                break
+
+            self._bases_skipped = getattr(self, '_bases_skipped', 0) + 1
+            logger.info(f"Loot below threshold. Clicking Next... (Skip #{skips}/{max_skips}, Total: {self._bases_skipped})")
+            if cb:
+                cb(f"Skipping base ({skips}/{max_skips})...")
             self._emit_state(skipped=self._bases_skipped)
-            self.input.click(nx, ny, pause=0.4)
-            if self._wait_for_next_base():
-                continue
-            raise RuntimeError('Loot filter: the next base did not load; deployment stopped until the battlefield is verified.')
-        logger.info('Loot filter: %d skips used on this cycle — attacking this base', lf.max_skips)
+
+            nx, ny = self.vision.find_template(frame, TEMPLATE_NEXT_BASE)
+            if nx:
+                self.input.click(nx, ny, pause=0.2)
+            else:
+                h_f, w_f = frame.shape[:2]
+                next_x = int(0.9135 * w_f)
+                next_y = int(0.7185 * h_f)
+                self.input.click(next_x, next_y, pause=0.2)
+
+            if not self._wait_for_next_base():
+                if self.stop_event.wait(2.5):
+                    return None
 
     def _battle_prep_visible(self, frame):
         """True while the battle-prep controls (Surrender / End Battle) are on screen."""
@@ -1720,15 +1734,17 @@ class Bot:
     def _get_strategy(self, method_id):
         cb = getattr(self, '_status_callback', None)
         eq = getattr(self, '_earthquake_method', EARTHQUAKE_METHOD_CURVE)
+        secondary = getattr(self, '_secondary_troop_template', '')
+        secondary_count = getattr(self, '_secondary_troop_count', 12)
         if method_id == 1:
-            return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'sneaky', 15, status_callback=cb, earthquake_method=eq)
+            return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'sneaky', 15, status_callback=cb, earthquake_method=eq, secondary_template=secondary, secondary_count=secondary_count)
         if method_id == 2:
-            return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'superminion', 3.1, status_callback=cb, earthquake_method=eq)
+            return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'superminion', 3.1, status_callback=cb, earthquake_method=eq, secondary_template=secondary, secondary_count=secondary_count)
         if method_id == 3:
-            return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'valkyrie', 5.5, status_callback=cb, earthquake_method=eq)
+            return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'valkyrie', 5.5, status_callback=cb, earthquake_method=eq, secondary_template=secondary, secondary_count=secondary_count)
         if method_id == 4:
-            return EdragStrategy(self.input, self.vision, self.config, self.stop_event, status_callback=cb, earthquake_method=eq)
-        return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'sneaky', 15, status_callback=cb, earthquake_method=eq)
+            return EdragStrategy(self.input, self.vision, self.config, self.stop_event, status_callback=cb, earthquake_method=eq, secondary_template=secondary, secondary_count=secondary_count)
+        return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'sneaky', 15, status_callback=cb, earthquake_method=eq, secondary_template=secondary, secondary_count=secondary_count)
 
     def _wait_for_battle_end(self, is_sneaky):
         if is_sneaky:
@@ -1743,8 +1759,29 @@ class Bot:
                 self.input.click(bx, by, pause=0.1)
                 return None
             return None
+        delay = getattr(self, '_battle_end_delay', 0)
         bx, by = self._wait_for_image('endbattle.png', timeout=60, error=False)
         if bx:
+            if delay > 0:
+                logger.info(f"1 Star / End Battle active. Waiting {delay}s for troops to clean up additional loot...")
+                cb = getattr(self, '_status_callback', None)
+                if cb:
+                    cb(f"1 Star reached - looting for {delay}s...")
+                start_delay = time.time()
+                while time.time() - start_delay < delay:
+                    if self.stop_event.wait(1.0):
+                        return None
+                    frame = self.window.screenshot()
+                    if frame is not None:
+                        ox, oy = self.vision.find_template(frame, 'okay.png')
+                        if ox:
+                            logger.info('Battle naturally finished during post-1-star delay.')
+                            return None
+                frame = self.window.screenshot()
+                if frame is not None:
+                    nbx, nby = self.vision.find_template(frame, 'endbattle.png')
+                    if nbx:
+                        bx, by = nbx, nby
             self.input.click(bx, by, pause=0.1)
             return None
         sx, sy = self._wait_for_image('surrender.png', timeout=2, error=False)
@@ -1876,6 +1913,43 @@ class Bot:
         del _unpack, _unpack0, _unpack1
         return confidence < _STAR_BONUS_THRESHOLD
 
+    def _find_capital_return_home_button(self, frame):
+        """Locate Capital's distinct lower-left Return Home button from its text."""
+        if frame is None or frame.size == 0:
+            return (None, None)
+        h, w = frame.shape[:2]
+        region = (0, int(h * 0.72), max(1, int(w * 0.19)), max(1, int(h * 0.28)))
+        words = self.vision.find_words_ocr(
+            frame,
+            region=region,
+            min_confidence=20,
+            preprocess=True,
+            white_text=False,
+            tesseract_config='--psm 11'
+        )
+        return_words = [word for word in words if 'return' in word.text.lower()]
+        home_words = [word for word in words if 'home' in word.text.lower()]
+        best = None
+        best_distance = float('inf')
+        max_line_gap = max(20, int(h * 0.11))
+        max_word_gap = max(30, int(w * 0.12))
+        for return_word in return_words:
+            for home_word in home_words:
+                dx = abs(return_word.center[0] - home_word.center[0])
+                dy = abs(return_word.center[1] - home_word.center[1])
+                if dx > max_word_gap or dy > max_line_gap:
+                    continue
+                distance = dx + dy
+                if distance < best_distance:
+                    best = (return_word, home_word)
+                    best_distance = distance
+        if best is None:
+            return (None, None)
+        first, second = best
+        x = (first.center[0] + second.center[0]) // 2
+        y = (first.center[1] + second.center[1]) // 2
+        return (x, y)
+
     def _home_screen_recovery(self):
         """Ensures we are back at home screen. Escapes popups, stray screens, live battles, and end screens."""
         for _ in range(20):
@@ -1892,6 +1966,13 @@ class Bot:
                     if self.stop_event.wait(0.3):
                         return None
                 else:
+                    chx, chy = self._find_capital_return_home_button(frame)
+                    if chx:
+                        logger.info('Recovery: Capital screen detected — clicking Return Home')
+                        self.input.click(chx, chy, pause=0.3)
+                        if self.stop_event.wait(0.5):
+                            return None
+                        continue
                     sx, sy = self._match_ui_control(frame, 'surrender.png')
                     if sx:
                         logger.info('Recovery: live battle — surrendering to get home')
@@ -2023,6 +2104,7 @@ class Bot:
         if self.stop_event.wait(delay):
             return (None, None)
         start = time.time()
+        next_capital_scan = 0.0
         while (time.time() - start) < timeout:
             self._check_stop()
             frame = self.window.screenshot()
@@ -2032,6 +2114,16 @@ class Bot:
                     if self.stop_event.wait(0.25):
                         return (None, None)
                 else:
+                    now = time.monotonic()
+                    if now >= next_capital_scan:
+                        next_capital_scan = now + 1.5
+                        chx, chy = self._find_capital_return_home_button(frame)
+                        if chx:
+                            logger.info('Account load: Capital screen detected — clicking Return Home')
+                            self.input.click(chx, chy, pause=0.3)
+                            if self.stop_event.wait(0.5):
+                                return (None, None)
+                            continue
                     top_roi = VisionService.top_half_region(frame)
                     mx, my = self._match_ui_control(frame, 'mbuilder.png', region=top_roi)
                     if mx:
@@ -2093,6 +2185,19 @@ class Bot:
     def _ensure_correct_village(self, builder_base):
         """Before farming: switch villages if the wrong builder portrait is showing."""
         self._check_stop()
+        frame = self.window.screenshot()
+        if frame is not None:
+            self._update_config_size(frame)
+            if self._dismiss_okay_or_exit_on_frame(frame):
+                self._home_screen_recovery()
+                frame = self.window.screenshot()
+                if frame is not None:
+                    self._update_config_size(frame)
+            chx, chy = self._find_capital_return_home_button(frame)
+            if chx:
+                logger.info('Startup: Capital screen detected — returning to Home Village')
+                self.input.click(chx, chy, pause=0.3)
+                self._home_screen_recovery()
         self.input.click(*self.config.get_point('empty'), pause=0.15)
         if self.stop_event.wait(0.2):
             return None

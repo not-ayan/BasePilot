@@ -160,11 +160,7 @@ class LootLedger:
     """One session; each started raid can be resolved at most once."""
     def __init__(self, history_dir=None):
         self.session_id = ((datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-') + uuid4().hex[:8])
-        if history_dir is not None:
-            pass
-        else:
-            pass
-        self.history_path = None
+        self.history_path = (Path(history_dir) / f"{self.session_id}.jsonl") if history_dir is not None else None
         self.totals = [0, 0, 0]
         self.missing = [0, 0, 0]
         self.known = [0, 0, 0]

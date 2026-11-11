@@ -71,21 +71,15 @@ def read_price_digits(image):
         else:
             line.append(box)
     boxes = sorted(max(lines, key=(lambda line: sum(((b[2] * b[3]) for b in line)))), key=(lambda b: b[0]))
-    if 4 <= len(boxes):
-        if not len(boxes) <= 8:
-            return None
-            len(boxes)
-            return None
+    if not (4 <= len(boxes) <= 8):
+        return None
     bank, labels, counts = load_digit_bank()
     digits, scores = [], []
     for x, y, w, h in boxes:
         if (x <= 0 or y <= 0 or (x + w) >= ink.shape[1] or (y + h) >= ink.shape[0]):
             return None
-        if 0.2 <= (w / h):
-            if not (w / h) <= 1.5:
-                return None
-                (w / h)
-                return None
+        if not (0.2 <= (w / h) <= 1.5):
+            return None
         glyph = normalize_glyph(ink[y:(y + h), x:(x + w)]) > 0
         overlap = np.logical_and(bank, glyph).sum(axis=(1, 2))
         similarities = ((2 * overlap) / (counts + glyph.sum()))
@@ -98,5 +92,11 @@ def read_price_digits(image):
         scores.append(per_digit[best])
     left, top = min((b[0] for b in boxes)), min((b[1] for b in boxes))
     right, bottom = max(((b[0] + b[2]) for b in boxes)), max(((b[1] + b[3]) for b in boxes))
-    return DigitReading(int(''.join(digits)), (left, top, (right - left), (bottom - top)), min(scores))
+    if not digits:
+        return None
+    try:
+        value = int(''.join(digits))
+    except (ValueError, TypeError):
+        return None
+    return DigitReading(value, (left, top, (right - left), (bottom - top)), min(scores))
 

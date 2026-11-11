@@ -188,9 +188,7 @@ class TemplateCaptureDialog(QDialog):
         ch, cw = crop.shape[:2]
         out_w = max(1, int(round(((cw * ref_w) / fw))))
         out_h = max(1, int(round(((ch * ref_h) / fh))))
-        if not out_w < cw:
-            pass
-        interp = cv2.INTER_AREA if out_h < ch else cv2.INTER_CUBIC
+        interp = cv2.INTER_AREA if (out_w < cw or out_h < ch) else cv2.INTER_CUBIC
         scaled = cv2.resize(crop, (out_w, out_h), interpolation=interp)
         dest_dir = ((get_user_app_data_dir() / 'templates') / self._aspect_key)
         ensure_dir(dest_dir)
