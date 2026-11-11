@@ -67,7 +67,7 @@ try:
         gold: UpgradeCostIconRedness
         elixir: UpgradeCostIconRedness
     
-    BOTTOM_HALF_BOT_TEMPLATES = frozenset({'addwall.png', 'addwallfake.png', 'attack.png', 'attack2.png', 'babydragon.png', 'battlemachine.png', 'bbstar.png', 'bstar.png', 'endbattle.png', 'farmbattle.png', 'findnow.png', 'flyingmachine.png', 'rankedattackconfirm.png', 'rankedbattle.png', 'removewall.png', 'removewallfake.png', 'settings.png', 'surrender.png', 'upgrademore.png'})
+    BOTTOM_HALF_BOT_TEMPLATES = frozenset({'addwall.png', 'addwallfake.png', 'attack.png', 'attack2.png', 'attack2_coin.png', 'babydragon.png', 'battlemachine.png', 'bbstar.png', 'bstar.png', 'endbattle.png', 'farmbattle.png', 'findnow.png', 'flyingmachine.png', 'rankedattackconfirm.png', 'rankedbattle.png', 'removewall.png', 'removewallfake.png', 'settings.png', 'surrender.png', 'upgrademore.png'})
     TOP_HALF_BOT_TEMPLATES = frozenset({'builder.png', 'fullecart.png', 'fullecart2.png', 'fullecart3.png', 'gbuilder.png', 'mbuilder.png'})
     _WHITE_TEXT_BRIGHTNESS_FLOOR = 190
     _CC_INK_AREA_AT_BASELINE: Dict[(str, Tuple[(int, int)])] = {ASPECT_16_9: (80, 500), ASPECT_16_10: (100, 600)}

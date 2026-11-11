@@ -82,6 +82,14 @@ Resolution order:
             os.environ['TESSDATA_PREFIX'] = str(td.resolve()) + os.sep
             logger.info('Tesseract install found at %s, tessdata=%s', win, td)
             return None
+
+        bundle_local = Path(__file__).resolve().parent.parent.parent / 'tesseract_bundle' / 'tesseract.exe'
+        if bundle_local.is_file():
+            pytesseract.pytesseract.tesseract_cmd = str(bundle_local)
+            td = _tessdata_dir(bundle_local.parent)
+            os.environ['TESSDATA_PREFIX'] = str(td.resolve()) + os.sep
+            logger.info('Tesseract local bundle found at %s, tessdata=%s', bundle_local, td)
+            return None
             
         logger.error('Tesseract not configured. OCR will not work until Tesseract is available.')
         return None

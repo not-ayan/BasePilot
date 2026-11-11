@@ -1531,27 +1531,46 @@ class Bot:
                     return 'ranked_limit'
             raise RuntimeError('Battle mode button could not be recognized. Open the Battle menu and check the selected mode; the game UI may need calibration.')
         self.input.click(fx, fy, pause=0.1)
-        a2x, a2y = self._wait_for_image('attack2.png', timeout=5, error=False)
-        for _ in range(3):
-            if a2x:
+        a2x, a2y = None, None
+        live_x = None
+        start_wait = time.time()
+        while (time.time() - start_wait) < 15:
+            self._check_stop()
+            live_x, _ = self._find_template_once('surrender.png')
+            if live_x is None:
+                live_x, _ = self._find_template_once('endbattle.png')
+            if live_x is not None:
+                logger.info('Battlefield already active after Find a Match — skipping army review button')
                 break
+
+            cur_frame = self.window.screenshot()
+            if cur_frame is not None and cur_frame.size > 0:
+                self._update_config_size(cur_frame)
+                a2x, a2y = self._match_ui_control(cur_frame, 'attack2.png')
+                if a2x is not None:
+                    break
+
             rfx, rfy = self._find_template_once(battle_template)
-            if not rfx:
-                break
-            logger.info('%s still on screen — click was eaten (popup?); re-clicking', battle_template)
-            self.input.click(rfx, rfy, pause=0.1)
-            a2x, a2y = self._wait_for_image('attack2.png', timeout=5, error=False)
-        if not a2x:
-            a2x, a2y = self._wait_for_image('attack2.png')
-        if not a2x:
+            if rfx:
+                logger.info('%s still on screen — click was eaten (popup?); re-clicking', battle_template)
+                self.input.click(rfx, rfy, pause=0.1)
+
+            if self.stop_event.wait(0.5):
+                return None
+
+        if live_x is None and a2x is None:
+            live_x, _ = self._wait_for_any_image(('surrender.png', 'endbattle.png'), timeout=10, error=False)
+
+        if live_x is None and a2x is None:
             raise RuntimeError('Army review Attack button could not be recognized; no deployment was attempted.')
-        if method_id == 3 and not self._ensure_valkyrie_army_from_recipes():
-            msg = 'Valkyrie army not confirmed (slow screen or missing saved recipe) — attacking with current army'
-            logger.warning(msg)
-            cb = getattr(self, '_status_callback', None)
-            if cb:
-                cb(msg)
-        if a2x:
+
+        if a2x is not None and live_x is None:
+            if method_id == 3 and not self._ensure_valkyrie_army_from_recipes():
+                msg = 'Valkyrie army not confirmed (slow screen or missing saved recipe) — attacking with current army'
+                logger.warning(msg)
+                cb = getattr(self, '_status_callback', None)
+                if cb:
+                    cb(msg)
             self.input.click(a2x, a2y, pause=0.1)
             if ranked_fill:
                 rx, ry = self._wait_for_image('rankedattackconfirm.png', timeout=10)
@@ -1559,9 +1578,11 @@ class Bot:
                     logger.warning('rankedattackconfirm.png not found after attack2.png')
                 else:
                     self.input.click(rx, ry, pause=0.1)
-        live_x, _ = self._wait_for_any_image(('surrender.png', 'endbattle.png'), timeout=30)
+
         if live_x is None:
-            raise RuntimeError('Battlefield could not be confirmed after Attack; no deployment was attempted.')
+            live_x, _ = self._wait_for_any_image(('surrender.png', 'endbattle.png'), timeout=30)
+            if live_x is None:
+                raise RuntimeError('Battlefield could not be confirmed after Attack; no deployment was attempted.')
         if not ranked_fill:
             self._skip_low_loot_bases()
         frame = self.window.screenshot()

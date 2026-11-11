@@ -198,6 +198,26 @@ def find_navigation_fallback(frame, vision, template, region=None):
         right = min(frame.shape[1], (ranked[0] + (distance // 2))) if template == 'rankedbattle.png' else divider
         title = ranked if template == 'rankedbattle.png' else farm
         return find_ui_label(frame, vision, 'Find a Match', (left, (title[1] + round((frame.shape[0] * 0.04))), (right - left), round((frame.shape[0] * 0.05))), min_confidence=40)
+    if template == 'attack2.png':
+        coin_pt = vision.find_template(frame, 'attack2_coin.png', threshold=0.72, region=region)
+        if coin_pt[0] is not None:
+            return coin_pt
+        pt = vision.find_template(frame, 'attack2.png', threshold=0.70, region=region)
+        if pt[0] is not None:
+            return pt
+        height, width = frame.shape[:2]
+        br_region = (round(width * 0.35), round(height * 0.45), round(width * 0.65), round(height * 0.55))
+        for white, floor in ((True, 210), (True, 190), (False, None)):
+            words = vision.find_words_ocr(frame, region=br_region, min_confidence=40, preprocess=True, white_text=white, brightness_floor=floor, roi_upscale=3, tesseract_config='--psm 11')
+            for segment in _segments(words, br_region, min_confidence=40):
+                tokens = _normalized(' '.join(w.text for w in segment)).split()
+                if 'attack' in tokens:
+                    left = min(w.left for w in segment)
+                    top = min(w.top for w in segment)
+                    right = max(w.left + w.width for w in segment)
+                    bottom = max(w.top + w.height for w in segment)
+                    return (((left + right) // 2), ((top + bottom) // 2))
+        return (None, None)
     labels = {'train.png': 'Edit Army', 'attack2.png': 'Attack', 'rankedattackconfirm.png': 'Attack', 'findnow.png': 'Find Now', 'savedrecipes.png': 'Saved Recipes', 'use.png': 'Use', 'returnhome.png': 'Return Home', 'returnhome2.png': 'Return Home', 'breturnhome.png': 'Return Home', 'breturnhome1920.png': 'Return Home', 'surrender.png': 'Surrender', 'endbattle.png': 'End Battle'}
     label = labels.get(template)
     if label is None:
