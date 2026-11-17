@@ -496,7 +496,7 @@ class UpgradeAdvisor:
         if near_y is not None:
             tol = self.config.scale_scalar(_EXEC_ROW_STABLE_TOL)
             for row in rows:
-                if not row.section != SECTION_IN_PROGRESS:
+                if row.section == SECTION_IN_PROGRESS:
                     continue
                 if not row.affordable is True:
                     continue

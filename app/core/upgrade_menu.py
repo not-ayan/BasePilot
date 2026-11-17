@@ -497,7 +497,7 @@ def parse_builder_menu(frame, initial_section='', *, batch_labels=False, target=
             best, best_d = li, d
         if best is None:
             continue
-        if not best not in assigned and not best_d < assigned[best][0]:
+        if best in assigned and best_d >= assigned[best][0]:
             continue
         assigned[best] = (best_d, ci)
     rows = []
@@ -685,12 +685,7 @@ def _parse_fraction_chip_once(frame, roi, max_total, roi_upscale, white_text):
         else:
             continue
         free, total = int(free_s), int(total_s)
-        if 0 <= free <= total:
-            if not total <= max_total:
-                continue
-        else:
-            continue
-        if not total > 0:
+        if not (0 <= free <= total <= max_total) or total <= 0:
             continue
         return (free, total)
     return None

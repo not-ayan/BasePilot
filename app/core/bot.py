@@ -366,7 +366,7 @@ class Bot:
             for row in parse_builder_menu(frame):
                 if not is_wall_row(row):
                     continue
-                if not row.section != 'in_progress':
+                if row.section == 'in_progress':
                     continue
                 return (frame, row.center)
             return (frame, None)
@@ -537,7 +537,6 @@ class Bot:
             self._upgrade_retry_pending = live
             logger.warning('Auto-upgrade pass failed; waiting before another attack', exc_info=True)
             return latest
-        self
         self._upgrade_retry_pending = True
         return latest
 
@@ -1374,7 +1373,7 @@ class Bot:
             self._check_stop()
             self.input.click(px, py, pause=_EDRAG_DELAY, rand=False)
         self._deploy_bb_battle_or_flying_machine(strategy)
-        if not self._loot_prioritise != 'elixir' or self.stop_event.wait(_BB_BABY_DRAGON_RECLICK_WAIT):
+        if self._loot_prioritise == 'elixir' or self.stop_event.wait(_BB_BABY_DRAGON_RECLICK_WAIT):
             return True
         for x, y in centers:
             self._check_stop()
@@ -1910,14 +1909,9 @@ class Bot:
             return False
         self._update_config_size(frame)
         for template in ('emptystar.png', 'glowstar.png'):
-            _unpack, _unpack0, _unpack1 = self.vision.find_template_with_confidence(frame, template, threshold=0)
-            _unpack
-            _ = _unpack0
-            confidence = _unpack1
-            del _unpack, _unpack0, _unpack1
-            if not confidence >= _STAR_BONUS_THRESHOLD:
-                continue
-            return False
+            _, _, confidence = self.vision.find_template_with_confidence(frame, template, threshold=0)
+            if confidence >= _STAR_BONUS_THRESHOLD:
+                return False
         return True
 
     def _is_bb_star_bonus_finished(self):
@@ -1927,11 +1921,7 @@ class Bot:
             return False
         self._update_config_size(frame)
         bot_roi = VisionService.bottom_half_region(frame)
-        _unpack, _unpack0, _unpack1 = self.vision.find_template_with_confidence(frame, _BB_STAR_BONUS_TEMPLATE, threshold=0.0, region=bot_roi)
-        _unpack
-        _ = _unpack0
-        confidence = _unpack1
-        del _unpack, _unpack0, _unpack1
+        _, _, confidence = self.vision.find_template_with_confidence(frame, _BB_STAR_BONUS_TEMPLATE, threshold=0.0, region=bot_roi)
         return confidence < _STAR_BONUS_THRESHOLD
 
     def _find_capital_return_home_button(self, frame):

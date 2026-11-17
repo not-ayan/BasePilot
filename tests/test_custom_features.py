@@ -109,6 +109,21 @@ class CustomFeaturesTests(unittest.TestCase):
         res = read_price_digits(blank)
         self.assertIsNone(res)
 
+    def test_vision_find_template_missing_safe(self):
+        from app.services.vision import VisionService
+        blank = np.zeros((100, 100, 3), dtype=np.uint8)
+        pt = VisionService.find_template(blank, 'non_existent_template_xyz.png')
+        self.assertEqual(pt, (None, None))
+        pt_conf = VisionService.find_template_with_confidence(blank, 'non_existent_template_xyz.png')
+        self.assertEqual(pt_conf[:2], (None, None))
+
+    def test_glyph_confidence_psm10_blank(self):
+        import math
+        from app.services.vision import VisionService
+        blank = np.zeros((10, 10), dtype=np.uint8)
+        res = VisionService._tesseract_single_glyph_confidence_psm10(blank, 0, 0, 10, 10)
+        self.assertTrue(isinstance(res, float))
+
 
 if __name__ == '__main__':
     unittest.main()

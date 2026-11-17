@@ -79,7 +79,6 @@ class AttackStrategy:
     
     def _scaled_deployment_data(self):
         return { key: self._point(key) for key in self.CORNER_ORDER }
-        key = None
 
     
     def deploy_heroes(self, frame):
@@ -348,8 +347,6 @@ If L,T,R are collinear, uses a quadratic Bezier with control point chosen so t=0
             points.reverse()
         jitter_px = 100
         return [ (cx + random.randint(-jitter_px, jitter_px), cy + random.randint(-jitter_px, jitter_px)) for cx, cy in points ]
-        cy = None
-        cx = None
 
     
     def _random_diamond_perimeter_point(self, frame):
@@ -434,8 +431,6 @@ slot nearest the top vertex is left empty (virtual troop at the apex).
             (xf, yf) = self._point_on_polyline_at_distance(vertices, d)
             out.append(self._quantize_deploy_to_frame(xf, yf, fw, fh))
         return out
-        corner = None
-        i = None
 
     
     def _deploy_diamond_perimeter_troop(self, frame, template_name, stop_event = None, *, count = _EDRAG_COUNT, delay = _EDRAG_DELAY):

@@ -216,7 +216,6 @@ class ClanAssistant:
             try:
                 cb(msg)
                 return None
-                return None
             except Exception:
                 logger.debug('Clan assist: status callback failed', exc_info=True)
 

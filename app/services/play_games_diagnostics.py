@@ -24,11 +24,8 @@ def recent_play_games_problem(local_app_data=None, *, now=None):
     log = (((((Path(root) / 'Google') / 'Play Games') / 'Logs') / 'emulator_logs') / 'vmm_main_syslog.log')
     try:
         age = (current_time - log.stat().st_mtime)
-        if 0 <= age:
-            if not age <= 86400:
-                return None
-                age
-                return None
+        if not (0 <= age <= 86400):
+            return None
         with log.open('rb') as stream:
             stream.seek(0, 2)
             stream.seek(max(0, (stream.tell() - 32768)))

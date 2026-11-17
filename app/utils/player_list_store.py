@@ -63,6 +63,4 @@ def save_players(players):
     path.parent.mkdir(parents = True, exist_ok = True)
     data = [ asdict(p) for p in players ]
     path.write_text(json.dumps(data, indent = 2), encoding = 'utf-8')
-    return None
-    p = None
 

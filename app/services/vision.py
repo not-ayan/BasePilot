@@ -19,6 +19,8 @@ from app.utils.logger import setup_logger
 
 try:
     import pytesseract
+    from app.utils.tesseract_env import configure_tesseract
+    configure_tesseract()
     logger = setup_logger('VisionService')
     @dataclass(frozen=True)
     class OcrWordBox:
@@ -168,11 +170,8 @@ try:
                 center_x = ((offset_x + max_loc[0]) + (t_w // 2))
                 center_y = ((offset_y + max_loc[1]) + (t_h // 2))
                 return (center_x, center_y)
-            except Exception:
-                e = None
+            except Exception as e:
                 logger.error(f"Error in find_template: {e}")
-                e = None
-                del e
                 return (None, None)
 
         @staticmethod
@@ -210,11 +209,8 @@ try:
                 center_x = ((offset_x + max_loc[0]) + (t_w // 2))
                 center_y = ((offset_y + max_loc[1]) + (t_h // 2))
                 return (center_x, center_y, float(max_val))
-            except Exception:
-                e = None
+            except Exception as e:
                 logger.error(f"Error in find_template_with_confidence: {e}")
-                e = None
-                del e
                 return (None, None, 0)
 
         @staticmethod
@@ -252,11 +248,8 @@ try:
                 center_x = ((offset_x + max_loc[0]) + (t_w // 2))
                 center_y = ((offset_y + max_loc[1]) + (t_h // 2))
                 return (float(max_val), center_x, center_y)
-            except Exception:
-                e = None
+            except Exception as e:
                 logger.error(f"Error in _template_best_match ({template_name}): {e}")
-                e = None
-                del e
                 return (0, None, None)
 
         @staticmethod
@@ -530,11 +523,8 @@ try:
                 left = offset_x + max_loc[0]
                 top = offset_y + max_loc[1]
                 return (left, top, t_w, t_h, score)
-            except Exception:
-                e = None
+            except Exception as e:
                 logger.error(f"Error in _match_template_top_left: {e}")
-                e = None
-                del e
                 return (None, None, None, None, 0)
 
         @staticmethod
@@ -569,7 +559,6 @@ try:
                     _, max_val, _, max_loc = cv2.minMaxLoc(work)
                     score = float(max_val)
                     if score < threshold:
-                        range(max(1, int(max_matches)))
                         return matches
                     left = (offset_x + int(max_loc[0]))
                     top = (offset_y + int(max_loc[1]))
@@ -581,12 +570,9 @@ try:
                     x0 = max(0, (max_loc[0] - pad_x))
                     x1 = min(work.shape[1], ((max_loc[0] + t_w) + pad_x))
                     work[y0:y1, x0:x1] = 0
-            except Exception:
-                e = None
+            except Exception as e:
                 logger.error(f"Error in _find_template_matches ({template_name}): {e}")
-                e = None
-                del e
-                return None
+                return []
             return matches
 
         @staticmethod
@@ -842,13 +828,8 @@ try:
                             cv2.putText(vis, label, (left, max(0, (top - 2))), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
                         cv2.imwrite(str(boxes_png_path), vis)
                         return None
-                        return None
-                        return None
-                    except Exception:
-                        exc = None
+                    except Exception as exc:
                         logger.warning('Could not write OCR debug boxes PNG %s: %s', boxes_png_path, exc)
-                        exc = None
-                        del exc
                         return None
 
         @staticmethod
@@ -968,13 +949,9 @@ try:
                         pri = 1
                     else:
                         pri = 0
-                    if not pri > best_pri:
-                        if not pri == best_pri:
-                            continue
-                        if not math.isnan(best_c) and fc > float(best_c):
-                            continue
-                    best_pri = pri
-                    best_c = fc
+                    if pri > best_pri or (pri == best_pri and (math.isnan(best_c) or fc > best_c)):
+                        best_pri = pri
+                        best_c = fc
                 if not math.isnan(best_c):
                     return best_c
                 return best_any
@@ -1013,13 +990,8 @@ try:
                             continue
                         cv2.imwrite(str(boxes_png_path), vis)
                         return None
-                        return None
-                        return None
-                    except Exception:
-                        exc = None
+                    except Exception as exc:
                         logger.warning('Could not write char-OCR debug boxes PNG %s: %s', boxes_png_path, exc)
-                        exc = None
-                        del exc
                         return None
 
         @staticmethod
@@ -1302,7 +1274,6 @@ try:
                     if not abs((cy[i] - cy[j])) <= tol:
                         continue
                     union(i, j)
-            range(n)
             groups = {}
             for i in range(n):
                 r = find(i)

@@ -51,13 +51,8 @@ def read_price_digits(image):
     if image is None or not image.size:
         return None
     ink = price_ink(image)
-    _unpack, _unpack0, _unpack1, _unpack2 = cv2.connectedComponentsWithStats(ink)
-    _unpack
-    _ = _unpack0
-    stats = _unpack1
-    _ = _unpack2
-    del _unpack, _unpack0, _unpack1, _unpack2
-    candidates = [tuple(map(int, box[:4])) for box in stats[1:] if box[4] >= 4 if box[3] >= 4]
+    num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(ink)
+    candidates = [tuple(map(int, box[:4])) for box in stats[1:] if box[4] >= 4 and box[3] >= 4]
     if not candidates:
         return None
     height = max((box[3] for box in candidates))

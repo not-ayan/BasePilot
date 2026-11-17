@@ -52,14 +52,9 @@ Settings → Game window) so they can pick the correct window manually.
                 return None
             return None
         return None
-    except Exception:
-        e = None
+    except Exception as e:
         logger.error(f'''Could not show window-not-found dialog: {e}''')
-        e = None
-        del e
         return None
-        e = None
-        del e
 
 
 
@@ -92,24 +87,14 @@ is an optional callback used by the window-not-found dialog's 'Open configuratio
         
         try:
             return False
-        except Exception:
-            e = None
+        except Exception as e:
             logger.warning(f'''Could not probe game window for aspect ({e}); allowing start.''')
-            e = None
-            del e
             return True
-            e = None
-            del e
 
-    except Exception:
-        e = None
+    except Exception as e:
         logger.error(f'''Game window aspect not supported (~{w}x{h}). Could not show dialog: {e}''')
         print('Aspect ratio not supported', file = sys.stderr)
-        e = None
-        del e
         return False
-        e = None
-        del e
 
 
 
@@ -196,21 +181,13 @@ Returns True when the aspect (and on-disk config) actually changed.
             return None
         except FileNotFoundError:
             logger.error(f'''data.json not found for aspect {self.aspect_key}!''')
-            
-            try:
-                
-                try:
-                    raise 
-                except json.JSONDecodeError:
-                    logger.error('data.json is invalid JSON!')
-                    raise 
-
-            except Exception:
-                e = None
-                logger.error(f'''Error loading config: {e}''')
-                raise 
-                e = None
-                del e
+            raise
+        except json.JSONDecodeError:
+            logger.error('data.json is invalid JSON!')
+            raise
+        except Exception as e:
+            logger.error(f'''Error loading config: {e}''')
+            raise
 
 
 

@@ -42,12 +42,9 @@ def first_suggested_research(frame, layout):
         if len(text_rows) == 1 and _name(text_rows[0].label) == _name(row.label):
             row = text_rows[0]
     x, y, w, h = first
-    if not row.section != SECTION_SUGGESTED:
-        if y <= row.line_y:
-            if not row.line_y < (y + h):
-                return None
-                row.line_y
-                return None
+    if row.section == SECTION_SUGGESTED:
+        if not (y <= row.line_y < (y + h)):
+            return None
     return row
 
 def read_research_slot(frame, layout):
@@ -158,10 +155,8 @@ class ResearchAdvisor(UpgradeAdvisor):
                 if opened is not None:
                     frame, layout = opened
             slot = read_research_slot(frame, layout)
-            if slot == previous:
-                if previous == (0, 1):
-                    return True
-                    previous
+            if slot == previous and previous == (0, 1):
+                return True
             previous = slot
         return False
 

@@ -540,9 +540,9 @@ class SettingsPage(QWidget):
                 self._window_list.addItem(item)
                 if not saved.is_set():
                     continue
-                if not cand.title.strip().lower() == saved.title.strip().lower():
+                if cand.title.strip().lower() != saved.title.strip().lower():
                     continue
-                if not saved.top_class and cand.top_class == saved.top_class:
+                if saved.top_class and cand.top_class != saved.top_class:
                     continue
                 selected_row = i
             if selected_row >= 0:
@@ -554,16 +554,9 @@ class SettingsPage(QWidget):
             else:
                 self._window_status.setText('Using auto-detect.')
             self._update_window_buttons()
-        except Exception:
-            exc = None
+        except Exception as exc:
             logger.warning(f"Could not enumerate windows: {exc}")
             self._candidates = []
-            exc = None
-            del exc
-        else:
-            return None
-        exc = None
-        del exc
 
     def _muted_brush(self):
         return QColor(TOKENS['text_muted'])
@@ -610,15 +603,8 @@ class SettingsPage(QWidget):
                 lines.append('Surface OK to use.')
             self._window_status.setText("""
 """.join(lines))
-        except Exception:
-            exc = None
+        except Exception as exc:
             logger.warning(f"Could not inspect subWin: {exc}")
-            exc = None
-            del exc
-        else:
-            return None
-        exc = None
-        del exc
 
     def _on_switch_display_169(self):
         ok, size, reason = self._display.switch_to_16_9()
@@ -655,16 +641,9 @@ class SettingsPage(QWidget):
         try:
             descendants = WindowService().enumerate_descendants(cand.top_hwnd)
             WindowInfoDialog(self.window(), cand, descendants).exec()
-        except Exception:
-            exc = None
+        except Exception as exc:
             logger.warning(f"Could not enumerate descendants: {exc}")
             descendants = []
-            exc = None
-            del exc
-        else:
-            return None
-        exc = None
-        del exc
 
     def _on_use_window(self):
         cand = self._selected_candidate()
