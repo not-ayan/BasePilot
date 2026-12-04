@@ -105,7 +105,7 @@ class WindowService:
             if self.hwnd:
                 logger.info(f"Window found via auto-detect fallback (HWND: {self.hwnd})")
                 return True
-        logger.warning(f"Window not found: {self.window_name} (expect a titled window with a {_CHILD_CLASS_PREFIX!r}* surface, either as the top-level window itself or a descendant — Google Play Games). Open Settings → Game window to pick it manually.")
+        logger.warning(f"Window not found: {self.window_name} (expect a titled window with a {_CHILD_CLASS_PREFIX!r}* surface, either as the top-level window itself or a descendant -- Google Play Games). Open Settings -> Game window to pick it manually.")
         return False
 
     def _get_class(self, hwnd):
@@ -364,14 +364,11 @@ class WindowService:
             bmi.biPlanes = 1
             bmi.biBitCount = 32
             bmi.biCompression = 0
-            buf_size = width * height * 4
-            buffer = (ctypes.c_byte * buf_size)()
-            if self.gdi32.GetDIBits(hwndDC, hbitmap, 0, height, ctypes.byref(buffer), ctypes.byref(bmi), 0) != height:
+            bgra = np.empty((height, width, 4), dtype=np.uint8)
+            if self.gdi32.GetDIBits(hwndDC, hbitmap, 0, height, ctypes.c_void_p(bgra.ctypes.data), ctypes.byref(bmi), 0) != height:
                 return None
-            img = Image.frombuffer('RGBA', (width, height), bytes(buffer), 'raw', 'BGRA', 0, 1)
-            frame = np.array(img)
-            frame = cv2.cvtColor(frame, cv2.COLOR_RGBA2BGR) if frame.shape[2] == 4 else cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
-            return frame if np.any(frame) else None
+            frame = np.ascontiguousarray(bgra[:, :, :3])
+            return frame if frame.any() else None
         except Exception as e:
             logger.error(f"Screenshot failed: {e}")
             return None

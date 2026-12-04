@@ -1,9 +1,10 @@
 name: Build Windows release
 
-# Tag pushes cut a release; manual runs build the exe and leave it as a
-# workflow artifact so the build can be checked without publishing anything.
+# Branch pushes and manual runs build and verify BasePilot.exe as a workflow
+# artifact; tag pushes also publish the GitHub Release.
 on:
   push:
+    branches: ['master', 'main']
     tags: ['v*']
   workflow_dispatch:
 
@@ -54,6 +55,16 @@ jobs:
 
       - name: Run regression tests
         run: python -m unittest discover -s tests -v
+
+      - name: Run release self-test
+        shell: pwsh
+        run: |
+          $reportPath = Join-Path $PWD 'self_test.json'
+          $proc = Start-Process -FilePath (Resolve-Path 'dist\BasePilot.exe') -ArgumentList '--release-self-test', $reportPath -WindowStyle Hidden -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Release self-test exited with code $($proc.ExitCode)" }
+          $report = Get-Content $reportPath -Raw | ConvertFrom-Json
+          if (-not ($report.ok -and $report.frozen)) { throw "Self-test report failed: $(Get-Content $reportPath -Raw)" }
+          Remove-Item $reportPath -Force
 
       - name: Verify executable startup
         shell: pwsh

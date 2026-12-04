@@ -77,8 +77,10 @@ def find_ui_label(frame, vision, labels, region=None, min_confidence=70):
         labels = (labels,)
     wanted = {_normalized(label) for label in labels}
     region = (region or _zone(frame))
-    for white, floor in ((True, 235), (True, 210), (True, 190), (False, None)):
-        words = vision.find_words_ocr(frame, region=region, min_confidence=min_confidence, preprocess=True, white_text=white, brightness_floor=floor, roi_upscale=3, tesseract_config='--psm 11')
+    area = max(1, int(region[2]) * int(region[3]))
+    upscale = 3 if area <= 250000 else (2 if area <= 700000 else 1)
+    for white, floor in ((True, 210), (False, None)):
+        words = vision.find_words_ocr(frame, region=region, min_confidence=min_confidence, preprocess=True, white_text=white, brightness_floor=floor, roi_upscale=upscale, tesseract_config='--psm 11')
         hits = []
         for segment in _segments(words, region, min_confidence):
             if _normalized(' '.join((word.text for word in segment))) not in wanted:
@@ -100,25 +102,38 @@ def find_ui_label(frame, vision, labels, region=None, min_confidence=70):
 def find_battle_button(frame, vision):
     if (frame is None or getattr(frame, 'size', 0) == 0):
         return (None, None)
-    return find_ui_label(frame, vision, 'Battle', _zone(frame, 0, 0.8, 0.25, 1))
+    region = _zone(frame, 0, 0.65, 0.35, 1)
+    if get_template_path('attack.png').is_file():
+        point = vision.find_template(frame, 'attack.png', threshold=0.7, region=region)
+        if point[0] is not None:
+            return point
+    return find_ui_label(frame, vision, ('Battle', 'Attack'), region)
 
 def find_build_button(frame, vision):
     if (frame is None or getattr(frame, 'size', 0) == 0):
         return (None, None)
-    region = _zone(frame, 0.5, 0.5, 1, 1)
+    region = _zone(frame, 0.55, 0.60, 1, 1)
     if get_template_path('build.png').is_file():
-        point = vision.find_template(frame, 'build.png', region=region)
+        point = vision.find_template(frame, 'build.png', threshold=0.68, region=region)
         if point[0] is not None:
             return point
-    return find_ui_label(frame, vision, 'Build', region)
+    return find_ui_label(frame, vision, 'Build', region, min_confidence=55)
 
 def find_buildings_tab(frame, vision):
     """Find the Buildings & Heroes footer icon, including when another tab is active."""
     if (frame is None or getattr(frame, 'size', 0) == 0):
         return (None, None)
-    if not get_template_path('buildings_tab.png').is_file():
-        return (None, None)
-    return vision.find_template(frame, 'buildings_tab.png', region=_zone(frame, 0.5, 0.88, 1, 1))
+    region = _zone(frame, 0.45, 0.82, 1, 1)
+    if get_template_path('buildings_tab.png').is_file():
+        point = vision.find_template(frame, 'buildings_tab.png', threshold=0.58, region=region)
+        if point[0] is not None:
+            return point
+    if get_template_path('builder.png').is_file():
+        tab_region = _zone(frame, 0.65, 0.85, 0.84, 1)
+        point = vision.find_template(frame, 'builder.png', threshold=0.72, region=tab_region)
+        if point[0] is not None:
+            return point
+    return (None, None)
 
 def find_research_tab(frame, vision):
     """Army Upgrades footer icon; the panel title is verified after navigation."""
@@ -126,7 +141,7 @@ def find_research_tab(frame, vision):
         return (None, None)
     if not get_template_path('research_tab.png').is_file():
         return (None, None)
-    return vision.find_template(frame, 'research_tab.png', region=_zone(frame, 0.5, 0.88, 1, 1))
+    return vision.find_template(frame, 'research_tab.png', threshold=0.60, region=_zone(frame, 0.65, 0.82, 0.94, 1))
 
 def find_profile_button(frame, vision):
     """Recognize the profile card from its border, level badge, and player name."""
@@ -174,8 +189,12 @@ def find_settings_button(frame, vision):
     return find_ui_label(frame, vision, 'Settings')
 
 def is_village_hud(frame, vision):
-    """Both primary buttons are visible; does not infer which village is open."""
-    return (find_battle_button(frame, vision)[0] is not None and find_build_button(frame, vision)[0] is not None)
+    """Checks whether the primary village HUD buttons are visible."""
+    if frame is None or getattr(frame, 'size', 0) == 0:
+        return False
+    if find_battle_button(frame, vision)[0] is not None:
+        return True
+    return find_build_button(frame, vision)[0] is not None
 
 def find_navigation_fallback(frame, vision, template, region=None):
     if (frame is None or getattr(frame, 'size', 0) == 0):
@@ -222,5 +241,10 @@ def find_navigation_fallback(frame, vision, template, region=None):
     label = labels.get(template)
     if label is None:
         return (None, None)
+    if region is None:
+        if template in ('returnhome.png', 'returnhome2.png'):
+            region = _zone(frame, 0.25, 0.68, 0.75, 0.98)
+        elif template in ('surrender.png', 'endbattle.png'):
+            region = _zone(frame, 0.0, 0.65, 0.30, 1.0)
     return find_ui_label(frame, vision, label, region=region)
 

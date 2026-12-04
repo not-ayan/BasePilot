@@ -38,7 +38,7 @@ class LootOCR:
         if os.path.exists(self.elixir_icon_path):
             self.elixir_icon_base = cv2.imread(self.elixir_icon_path)
 
-        sizes = [30, 40, 50, 60, 65, 70, 75, 80, 85, 90, 100, 110, 120]
+        sizes = [40, 65, 90]
         for size in sizes:
             try:
                 font = ImageFont.truetype(self.font_path, size)

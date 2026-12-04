@@ -33,7 +33,7 @@ def _read_amount(crop, limit, vision):
     if crop.size == 0:
         return None
     votes = []
-    aliases = str.maketrans({'O': '0', 'I': '1', 'l': '1', 'S': '5', 'B': '8'})
+    aliases = str.maketrans({'O': '0', 'I': '1', 'l': '1', 'S': '5', '$': '5', 'B': '8'})
     for floor, scale in ((210, 3), (180, 4), (210, 4)):
         big = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
         ink = cv2.inRange(big, (floor, floor, floor), (255, 255, 255))
@@ -45,7 +45,7 @@ def _read_amount(crop, limit, vision):
             continue
         tokens = [w.text.strip().replace(',', '') for w in sorted(words, key=(lambda w: w.left))]
         text = ''.join(tokens)
-        if not re.fullmatch('[+]?[0-9OIlSB]+', text):
+        if not re.fullmatch('[+]?[0-9OIlS$B]+', text):
             continue
         value = int(text.lstrip('+').translate(aliases))
         if 0 <= value:
@@ -71,9 +71,12 @@ def read_raid_result(frame, vision=VisionService):
         return None
     h, w = frame.shape[:2]
     footer = (0, (h // 2), w, (h - (h // 2)))
-    if not any(((get_template_path(name).exists() and vision.find_template(frame, name, region=footer)[0] is not None) for name in ('returnhome.png', 'returnhome2.png', 'chestclaim.png'))):
+    has_btn = any((get_template_path(name).exists() and vision.find_template(frame, name, threshold=0.68, region=footer)[0] is not None) for name in ('returnhome.png', 'returnhome2.png', 'chestclaim.png'))
+    if not has_btn:
+        has_btn = find_ui_label(frame, vision, 'Return Home', region=(round(w * 0.25), round(h * 0.68), round(w * 0.5), round(h * 0.30)), min_confidence=50)[0] is not None
+    if not has_btn:
         return None
-    cx, cy = find_ui_label(frame, vision, 'You got', region=(round((w * 0.25)), round((h * 0.25)), round((w * 0.5)), round((h * 0.4))))
+    cx, cy = find_ui_label(frame, vision, 'You got', region=(round((w * 0.25)), round((h * 0.25)), round((w * 0.5)), round((h * 0.4))), min_confidence=55)
     if cx is None:
         return None
     amounts = []
@@ -198,10 +201,10 @@ class LootLedger:
         if (len(amounts) != 3 or len(bonus) != 3):
             raise ValueError('A raid must have exactly three resource fields')
         def valid(values):
-            return tuple((None for value, limit in zip(values, RESULT_LIMITS) if type(value) is int and 0 <= value <= limit))
+            return tuple(((value if (type(value) is int and 0 <= value <= limit) else None) for value, limit in zip(values, RESULT_LIMITS)))
 
         loot, bonus = valid(amounts), valid(bonus)
-        confirmed = tuple((None for pair in zip(loot, bonus) if any((value is not None for value in pair))))
+        confirmed = tuple(((sum((v for v in pair if v is not None)) if any((v is not None for v in pair)) else None) for pair in zip(loot, bonus)))
         fields_complete = tuple(((a is not None and b is not None) for a, b in zip(loot, bonus)))
         raid = self.pending
         self.pending = None
@@ -215,7 +218,7 @@ class LootLedger:
             self.known[index] += 1
             self.totals[index] += value
         self._append(dict(event='raid_result', **raid, source='battle_result' if reason == 'battle result' else reason, raid_loot=dict(zip(RESOURCE_NAMES, loot)), league_bonus=dict(zip(RESOURCE_NAMES, bonus)), resources=dict(zip(RESOURCE_NAMES, confirmed)), complete_fields=dict(zip(RESOURCE_NAMES, fields_complete)), complete=all(fields_complete)))
-        logger.info('Raid #%s confirmed loot+bonus: %s (G/E/DE); totals %s; incomplete results %s', raid['raid_id'], '/'.join(((('' if complete else '>=') + str(v)) for v, complete in zip(confirmed, fields_complete) if v is None)), '/'.join(map(str, self.totals)), '/'.join(map(str, self.missing)))
+        logger.info('Raid #%s confirmed loot+bonus: %s (G/E/DE); totals %s; incomplete results %s', raid['raid_id'], '/'.join(((('' if complete else '>=') + str(v)) for v, complete in zip(confirmed, fields_complete) if v is not None)), '/'.join(map(str, self.totals)), '/'.join(map(str, self.missing)))
         return True
 
     def record_inventory(self, amounts, *, account=None):

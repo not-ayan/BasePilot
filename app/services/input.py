@@ -144,7 +144,7 @@ class InputService:
                 time.sleep(0.005)
         self.move(x2, y2, MK_LBUTTON)
 
-    def scroll(self, x, y, amount, *, upward=False):
+    def scroll(self, x, y, amount, *, upward=False, fast=False):
         hwnd = self.window_service.hwnd
         if not hwnd:
             return None
@@ -152,7 +152,8 @@ class InputService:
         wparam = delta << 16
         sx, sy = self._client_to_screen(x, y)
         lparam = self._make_wheel_lparam(sx, sy)
+        lo, hi = (0.015, 0.03) if fast else (0.04, 0.10)
         for _ in range(amount):
             self.user32.SendMessageW(hwnd, WM_MOUSEWHEEL, wparam, lparam)
-            time.sleep(random.uniform(0.05, 0.2))
+            time.sleep(random.uniform(lo, hi))
 

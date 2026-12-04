@@ -24,7 +24,7 @@ from app.core.upgrade_menu import SECTION_IN_PROGRESS, detect_build_menu, Upgrad
 from app.core.upgrade_policy import MODE_MAXER, MODE_RUSHER, UpgradePolicy, can_pay, choose_upgrade
 from app.core.village_state import read_hud_resources_stable
 from app.services.clash_digits import read_price_digits
-from app.core.ui_navigation import find_build_button, find_buildings_tab, find_ui_label, is_village_hud
+from app.core.ui_navigation import find_build_button, find_buildings_tab, find_research_tab, find_ui_label, is_village_hud
 from app.services.vision import VisionService
 from app.utils.logger import setup_logger
 logger = setup_logger('Upgrader')
@@ -204,27 +204,35 @@ class UpgradeAdvisor:
         frame = self._frame()
         if frame is None:
             return False
-        tab = find_buildings_tab(frame, self.vision)
-        if tab[0] is not None:
-            if detect_build_menu(frame) is None:
-                self.input.click(*tab, pause=0.4)
-                if self.stop_event.wait(0.4):
-                    return False
-                frame = self._frame()
-            layout = detect_build_menu(frame)
-            if layout is None:
-                self._close_popup()
-                return False
+        layout = detect_build_menu(frame)
+        if layout is not None:
             self._using_build_menu = True
             self._menu_scroll_point = layout.scroll_point
-            self.input.scroll(*self._scroll_point(), _RESET_TO_TOP_WHEEL_CLICKS, upward=True)
-            return (not self.stop_event.wait(0.6))
+            self.input.scroll(*self._scroll_point(), _RESET_TO_TOP_WHEEL_CLICKS, upward=True, fast=True)
+            return (not self.stop_event.wait(0.35))
         if self.vision.find_template(frame, 'mbuilder.png', region=VisionService.bottom_half_region(frame))[0] is not None:
             logger.info('Upgrade advisor: Builder Base is open; Home Village upgrades skipped')
             return False
+        build_btn = find_build_button(frame, self.vision)
+        if build_btn[0] is None:
+            tab = find_buildings_tab(frame, self.vision)
+            if tab[0] is not None:
+                self.input.click(*tab, pause=0.35)
+                if self.stop_event.wait(0.35):
+                    return False
+                frame = self._frame()
+                if frame is None:
+                    return False
+                layout = detect_build_menu(frame)
+                if layout is not None:
+                    self._using_build_menu = True
+                    self._menu_scroll_point = layout.scroll_point
+                    self.input.scroll(*self._scroll_point(), _RESET_TO_TOP_WHEEL_CLICKS, upward=True, fast=True)
+                    return (not self.stop_event.wait(0.35))
+                build_btn = find_build_button(frame, self.vision)
         home_roi = VisionService.bottom_half_region(frame)
         ax, _ay = self.vision.find_template(frame, 'attack.png', region=home_roi)
-        if not ax and not is_village_hud(frame, self.vision):
+        if not ax and build_btn[0] is None and not is_village_hud(frame, self.vision):
             logger.info('Upgrade advisor: not on the home screen (Attack missing) — skipping')
             return False
         top_roi = VisionService.top_half_region(frame)
@@ -237,13 +245,16 @@ class UpgradeAdvisor:
                 return False
             self.input.scroll(*self._scroll_point(), _RESET_TO_TOP_WHEEL_CLICKS, upward=True)
             return (not self.stop_event.wait(1.0))
-        bx, by = find_build_button(frame, self.vision)
+        bx, by = build_btn
         if bx is not None:
             self.input.click(bx, by, pause=0.5)
+            panel = None
             for _ in range(3):
                 if self.stop_event.wait(0.4):
                     return False
                 panel = self._frame()
+                if panel is None:
+                    continue
                 layout = detect_build_menu(panel)
                 if layout is None:
                     tab = find_buildings_tab(panel, self.vision)
@@ -251,14 +262,31 @@ class UpgradeAdvisor:
                         self.input.click(*tab, pause=0.4)
                         if self.stop_event.wait(0.4):
                             return False
-                        layout = detect_build_menu(self._frame())
+                        panel = self._frame()
+                        layout = detect_build_menu(panel)
+                    else:
+                        rtab = find_research_tab(panel, self.vision)
+                        if rtab[0] is not None:
+                            tab_x = max(panel.shape[1] // 2, rtab[0] - round(panel.shape[1] * 0.125))
+                            self.input.click(tab_x, rtab[1], pause=0.4)
+                            if self.stop_event.wait(0.4):
+                                return False
+                            panel = self._frame()
+                            layout = detect_build_menu(panel)
+                        else:
+                            retry_btn = self.vision.find_template(panel, 'build.png', threshold=0.68, region=VisionService.bottom_half_region(panel))
+                            if retry_btn[0] is not None:
+                                self.input.click(*retry_btn, pause=0.5)
+                                continue
                 if layout is None:
                     continue
                 self._using_build_menu = True
                 self._menu_scroll_point = layout.scroll_point
-                self.input.scroll(*self._scroll_point(), _RESET_TO_TOP_WHEEL_CLICKS, upward=True)
-                return (not self.stop_event.wait(0.6))
+                self.input.scroll(*self._scroll_point(), _RESET_TO_TOP_WHEEL_CLICKS, upward=True, fast=True)
+                return (not self.stop_event.wait(0.35))
             logger.info('Upgrade advisor: Buildings & Heroes panel unrecognized; select that Build tab before retrying')
+            if panel is not None:
+                _dump_debug_frame(panel, 'buildpanel')
             self._close_popup()
             return False
         logger.info('Upgrade advisor: builder portrait not found — skipping')

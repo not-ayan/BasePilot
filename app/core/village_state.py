@@ -81,7 +81,7 @@ def read_hud_resources_stable(capture, wait, attempts=4):
             previous = [None] * 3
         else:
             h, w = frame.shape[:2]
-            if VisionService.find_template(frame, 'build.png', region=VisionService.bottom_half_region(frame))[0] is not None:
+            if VisionService.find_template(frame, 'build.png', threshold=0.68, region=VisionService.bottom_half_region(frame))[0] is not None:
                 groups = VisionService._new_hud_numbers(frame, allow_partial=True)
                 current = [None] * 3
                 for group in groups:

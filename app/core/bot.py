@@ -13,9 +13,9 @@ from app.core.loot_tracker import LootLedger, UNKNOWN, corroborate_results, read
 from app.core.strategies import AttackStrategy, EdragStrategy, TroopSpamStrategy, _EDRAG_DELAY
 from app.core.upgrader import AUTO_UPGRADE_MODES, LIVE_UPGRADE_MODES, MODE_OFF, UpgradeAdvisor
 from app.core.research import ResearchAdvisor
-from app.core.upgrade_menu import detect_build_menu, is_wall_row, parse_builder_menu
+from app.core.upgrade_menu import detect_build_menu, find_wall_card_in_panel, is_wall_row, parse_builder_menu
 from app.core.ui_navigation import find_profile_button, find_settings_button
-from app.core.village_state import read_hud_triplet_stable, read_village_state, read_village_state_stable
+from app.core.village_state import read_hud_resources_stable, read_hud_triplet_stable, read_village_state, read_village_state_stable
 from app.services.input import InputService
 from app.services.loot_ocr import LootOCR
 from app.services.vision import BOTTOM_HALF_BOT_TEMPLATES, TOP_HALF_BOT_TEMPLATES, VisionService
@@ -46,9 +46,9 @@ _TROOP_FAILURE_LIMIT = 4
 _TROOP_RETRY_WAIT_SECONDS = 15
 _RELOAD_GRACE_SECONDS = 180
 _WALL_BATCH_MAX_ADDS = 15
-_WALL_MENU_SCROLL_STEPS = 20
+_WALL_MENU_SCROLL_STEPS = 30
 _WALL_MENU_BOTTOM_DIFF = 4.0
-_WALL_MENU_OPEN_SECONDS = 1.2
+_WALL_MENU_OPEN_SECONDS = 0.25
 _WALL_MENU_WHEEL_CLICKS = 2
 _WALL_ROW_STABLE_TOL = 30
 _AUTO_UPGRADE_SCAN_INTERVAL_SECONDS = 600
@@ -226,7 +226,7 @@ class Bot:
         amounts = bonus = UNKNOWN
         frame = first_frame
         interrupted = False
-        for attempt in range(4):
+        for attempt in range(7):
             if self.stop_event.is_set():
                 interrupted = True
                 break
@@ -258,14 +258,21 @@ class Bot:
         if interrupted:
             raise InterruptedError('Bot stopped by user')
 
-    def _refresh_home_resources(self):
+    def _refresh_home_resources(self, *, max_cache_age=0.0):
         """Refresh spendable inventory and cap detection; never add raid earnings."""
-        triplet = self._read_hud_triplet_stable()
+        triplet = None
+        if max_cache_age > 0:
+            cached = getattr(self, '_recent_hud_read', None)
+            if cached is not None and (time.monotonic() - cached[0]) <= max_cache_age:
+                triplet = cached[1]
+        if triplet is None:
+            triplet = self._read_hud_triplet_stable()
         if triplet is None:
             self._last_hud_triplet = None
             self._gold_pinned = self._elixir_pinned = False
             self._emit_state(storages='unreadable')
             return None
+        self._recent_hud_read = (time.monotonic(), triplet)
         previous = getattr(self, '_inventory_prev', None)
         self._gold_pinned = previous is not None and triplet[0] == previous[0]
         self._elixir_pinned = previous is not None and triplet[1] == previous[1]
@@ -362,14 +369,9 @@ class Bot:
         if frame is None:
             return (None, None)
         self._update_config_size(frame)
-        if detect_build_menu(frame) is not None:
-            for row in parse_builder_menu(frame):
-                if not is_wall_row(row):
-                    continue
-                if row.section == 'in_progress':
-                    continue
-                return (frame, row.center)
-            return (frame, None)
+        layout = detect_build_menu(frame)
+        if layout is not None:
+            return (frame, find_wall_card_in_panel(frame, layout))
         for white in (False, True):
             pt = VisionService.find_wall_labels_top_center_ocr(frame, white_text=white, cc_filter_blobs=False)
             if not pt:
@@ -439,9 +441,26 @@ class Bot:
             return icons_full
         triplet = self._read_hud_triplet_stable()
         if triplet is None:
+            def _cap():
+                f = self.window.screenshot()
+                if f is not None and f.size:
+                    self._update_config_size(f)
+                return f
+            partial = read_hud_resources_stable(_cap, self.stop_event.wait)
+            if partial is not None:
+                gold, elixir = (partial[0] or 0), (partial[1] or 0)
+                if partial[0] is not None and partial[1] is not None and partial[2] is not None:
+                    self._recent_hud_read = (time.monotonic(), partial)
+                if gold >= threshold or elixir >= threshold:
+                    logger.info('Wall upgrades: loot gold=%s elixir=%s reached threshold %s', gold, elixir, threshold)
+                    return True
+                if partial[0] is not None and partial[1] is not None:
+                    logger.info('Wall upgrades: gold=%s elixir=%s below threshold %s — skipping the pass%s', gold, elixir, threshold, ' (full-storage icon ignored)' if icons_full else '')
+                    return False
             if icons_full:
                 logger.info('Wall upgrades: HUD unreadable but a full-storage icon shows — running the pass')
             return icons_full
+        self._recent_hud_read = (time.monotonic(), triplet)
         gold, elixir, _dark = triplet
         if gold >= threshold or elixir >= threshold:
             logger.info('Wall upgrades: loot gold=%s elixir=%s reached threshold %s', gold, elixir, threshold)
@@ -450,11 +469,17 @@ class Bot:
         return False
 
     def _deselect_wall_ui(self):
-        """Tap empty ground to close the wall selection bar / gem dialog remnants. The wall
-    bar has no X button — while it is open, the next tap anywhere is swallowed by the
-    deselect, which would eat the upcoming Attack click."""
+        """Tap empty ground to close the wall selection bar / open Build panel. The wall
+    bar has no X button — while it is open, the first tap deselects the wall and a
+    second tap closes any panel behind it so Attack is visible again."""
         self._dismiss_open_popup()
-        self.input.click(*self.config.get_point('empty'), pause=0.3)
+        empty = self.config.get_point('empty')
+        self.input.click(*empty, pause=0.25)
+        frame = self.window.screenshot()
+        if frame is not None:
+            self._update_config_size(frame)
+            if self.vision.find_template(frame, 'attack.png', threshold=0.70, region=VisionService.bottom_half_region(frame))[0] is None:
+                self.input.click(*empty, pause=0.25)
 
     def _maybe_upgrade_walls(self, upgrade_walls):
         """Upgrade walls on home when enabled and loot is high enough (threshold or full storages)."""
@@ -463,7 +488,7 @@ class Bot:
         cb = getattr(self, '_status_callback', None)
         if cb:
             cb('Upgrading walls...')
-        self._refresh_home_resources()
+        self._refresh_home_resources(max_cache_age=6.0)
         for _ in range(2):
             self._check_stop()
             self._upgrade_walls()
@@ -776,25 +801,29 @@ class Bot:
             self._deselect_wall_ui()
             return None
         self._update_config_size(frame)
-        pair = VisionService.upgrade_cost_redness_by_resource_icons(frame)
+        pair = VisionService.upgrade_cost_redness_by_resource_icons(frame, match_threshold=0.78)
+        if not pair.gold.cost_roi_xywh or not pair.elixir.cost_roi_xywh or min(pair.gold.match_confidence, pair.elixir.match_confidence) < 0.72:
+            pair = VisionService.upgrade_cost_redness_by_resource_icons(frame, match_threshold=0.62)
         for _ in range(2):
             if pair.gold.cost_roi_xywh or pair.elixir.cost_roi_xywh:
                 break
-            if self.stop_event.wait(0.4):
+            if self.stop_event.wait(0.35):
                 return None
             frame = self.window.screenshot()
             if frame is None:
                 return None
             self._update_config_size(frame)
-            pair = VisionService.upgrade_cost_redness_by_resource_icons(frame)
+            pair = VisionService.upgrade_cost_redness_by_resource_icons(frame, match_threshold=0.78)
+            if not pair.gold.cost_roi_xywh or not pair.elixir.cost_roi_xywh or min(pair.gold.match_confidence, pair.elixir.match_confidence) < 0.72:
+                pair = VisionService.upgrade_cost_redness_by_resource_icons(frame, match_threshold=0.62)
         picked = False
         if pair.elixir.redness < 0.2 and pair.elixir.cost_roi_xywh and pair.elixir.center:
             logger.info('Wall upgrade: paying with elixir (redness %.2f)', pair.elixir.redness)
-            self.input.click(*pair.elixir.center, pause=0.3, rand=False)
+            self.input.click(*pair.elixir.center, pause=0.35, rand=False)
             picked = True
         elif pair.gold.redness < 0.2 and pair.gold.cost_roi_xywh and pair.gold.center:
             logger.info('Wall upgrade: paying with gold (redness %.2f)', pair.gold.redness)
-            self.input.click(*pair.gold.center, pause=0.3, rand=False)
+            self.input.click(*pair.gold.center, pause=0.35, rand=False)
             picked = True
         frame = self.window.screenshot()
         if frame is None:
@@ -816,7 +845,13 @@ class Bot:
                     logger.debug('Wall upgrade: debug frame dump failed', exc_info=True)
             self._deselect_wall_ui()
             return None
-        ox, oy = self.vision.find_template(frame, 'okay.png')
+        fh_c, fw_c = frame.shape[:2]
+        confirm_roi = (fw_c // 4, fh_c // 4, fw_c // 2, fh_c // 2)
+        ox, oy = self._wait_for_image('okay.png', timeout=2.5, error=False, region=confirm_roi, threshold=0.65)
+        if not ox:
+            cframe = self.window.screenshot()
+            if cframe is not None:
+                ox, oy = find_ui_label(cframe, self.vision, ('Okay', 'Confirm'), region=confirm_roi, min_confidence=45)
         if ox:
             self.input.click(ox, oy, pause=0.3, rand=False)
             logger.info('Wall upgrade batch confirmed')
@@ -839,10 +874,12 @@ class Bot:
             frame = self.window.screenshot()
             if frame is not None:
                 self._update_config_size(frame)
-                pair = VisionService.upgrade_cost_redness_by_resource_icons(frame)
+                pair = VisionService.upgrade_cost_redness_by_resource_icons(frame, match_threshold=0.78)
+                if not pair.gold.cost_roi_xywh or not pair.elixir.cost_roi_xywh or min(pair.gold.match_confidence, pair.elixir.match_confidence) < 0.72:
+                    pair = VisionService.upgrade_cost_redness_by_resource_icons(frame, match_threshold=0.62)
                 if pair.gold.cost_roi_xywh or pair.elixir.cost_roi_xywh:
                     return (frame, pair)
-            if not self.stop_event.wait(0.5):
+            if not self.stop_event.wait(0.25):
                 continue
             return (frame, None)
         return (frame, None)
@@ -862,11 +899,44 @@ class Bot:
         fh, fw = frame.shape[:2]
         top = fh // 2
         rois = []
+        gold_cx = None
         if pair is not None:
             rois = [r for r in (pair.gold.cost_roi_xywh, pair.elixir.cost_roi_xywh) if r]
+            if pair.gold.center:
+                gold_cx = int(pair.gold.center[0])
         if rois:
             top = max(top, min((int(r[1]) for r in rois)))
-        return ((fw // 4), top, (fw // 2), max(1, (fh - top)))
+        strip_h = min(max(1, fh - top), max(24, int(fh * 0.095)))
+        if gold_cx is not None:
+            x0 = max(0, gold_cx - int(fw * 0.165))
+            w = min(fw - x0, max(1, gold_cx - x0))
+            return (x0, top, w, strip_h)
+        return ((fw // 4), top, (fw // 2), strip_h)
+
+    def _wall_remove_button_rois(self, frame, pair, fallback_roi=None):
+        """Tight ``(template_roi, text_roi)`` candidates for '-1 Remove Wall'.
+
+        Walls with >=10 available show a 5-button bar ([-1] [+10] [+1] [Gold] [Elixir]),
+        putting '-1 Remove Wall' at ~0.209*fw left of Gold instead of ~0.135*fw.
+        Vertical slicing around gold_cy excludes village background objects above/below.
+        """
+        fh, fw = frame.shape[:2]
+        strip = self._wall_button_strip_roi(frame, pair)
+        _, top, _, strip_h = strip
+        if pair is not None and pair.gold.center:
+            gold_cx, gold_cy = int(pair.gold.center[0]), int(pair.gold.center[1])
+            y0 = max(0, gold_cy - int(fh * 0.016))
+            sh = min(max(1, fh - y0), max(18, int(fh * 0.042)))
+            slots = []
+            for left_frac in (0.232, 0.160):
+                rx0 = max(0, gold_cx - int(fw * left_frac))
+                rw = min(max(1, fw - rx0), max(20, int(fw * 0.045)))
+                tx0 = max(0, rx0 - int(fw * 0.010))
+                tw = min(max(1, fw - tx0), max(24, int(fw * 0.065)))
+                slots.append(((rx0, y0, rw, sh), (tx0, top, tw, strip_h)))
+            return slots
+        fb = fallback_roi or strip
+        return [(fb, fb)]
 
     def _wall_cost_signature(self, frame, pair):
         """The batch price as pixels. It changes with every wall added or removed, so it
@@ -910,9 +980,11 @@ class Bot:
             frame, pair = self._wall_batch_state(polls=1)
             if frame is not None and pair is not None:
                 strip = self._wall_button_strip_roi(frame, pair)
-                if VisionService.find_active_addwall(frame, region=strip)[0]:
+                if (VisionService.find_active_addwall(frame, region=strip, template_threshold=0.75)[0]
+                        or VisionService.find_active_addwall(frame, region=strip, template_threshold=0.60)[0]
+                        or find_ui_label(frame, self.vision, 'Add Wall', region=strip, min_confidence=50)[0]):
                     return True
-            if not self.stop_event.wait(0.4):
+            if not self.stop_event.wait(0.3):
                 continue
             return False
         _dump_debug_frame(frame if frame is not None else None, 'wallbatch')
@@ -927,7 +999,9 @@ class Bot:
     and buy one.
     """
         for attempt in range(_WALL_ADD_ATTEMPTS):
-            awx, awy = VisionService.find_active_addwall(frame, region=strip_roi)
+            awx, awy = VisionService.find_active_addwall(frame, region=strip_roi, template_threshold=0.75)
+            if not awx:
+                awx, awy = VisionService.find_active_addwall(frame, region=strip_roi, template_threshold=0.60)
             if not awx:
                 return (frame, pair, False)
             before = self._wall_cost_signature(frame, pair)
@@ -952,22 +1026,137 @@ class Bot:
     """
         logger.info('Wall upgrade: removing one wall — %s', why)
         for attempt in range(_WALL_REMOVE_ATTEMPTS):
-            rwx, rwy = VisionService.find_active_removewall(frame, region=mid_roi)
+            rwx, rwy = (None, None)
+            slots = self._wall_remove_button_rois(frame, pair, fallback_roi=mid_roi)
+            for tpl_roi, _text_roi in slots:
+                rwx, rwy = VisionService.find_active_removewall(frame, region=tpl_roi, template_threshold=0.72, yellow_threshold=0.50)
+                if rwx:
+                    break
             if not rwx:
+                fh_r, fw_r = frame.shape[:2]
+                for tpl_roi, text_roi in slots:
+                    ox, oy = find_ui_label(frame, self.vision, ('Remove Wall', 'Remove'), region=text_roi, min_confidence=45)
+                    if not ox:
+                        continue
+                    rx0, ry0, rw, rh = tpl_roi
+                    if VisionService.yellow_fraction(frame[ry0:min(fh_r, ry0 + rh), rx0:min(fw_r, rx0 + rw)]) >= 0.35:
+                        rwx, rwy = ox, oy
+                        break
+            if not rwx:
+                if attempt > 0 and not self.stop_event.wait(0.45):
+                    settled_frame, settled_pair = self._wall_batch_state(polls=2)
+                    if settled_pair is not None:
+                        return (settled_frame, settled_pair)
                 logger.info('Wall upgrade: no Remove Wall button to click')
                 return (frame, pair)
-            self.input.click(rwx, rwy, pause=0.4, rand=False)
+            self.input.click(rwx, rwy, pause=0.55, rand=False)
             new_frame, new_pair = self._wall_batch_state()
             if new_pair is None:
                 return (frame, pair)
             frame, pair = new_frame, new_pair
             if pair.gold.redness < 0.2 or pair.elixir.redness < 0.2:
                 return (frame, pair)
+            if not self.stop_event.wait(0.3):
+                settled_frame, settled_pair = self._wall_batch_state(polls=2)
+                if settled_pair is not None:
+                    frame, pair = settled_frame, settled_pair
+                    if pair.gold.redness < 0.2 or pair.elixir.redness < 0.2:
+                        return (frame, pair)
             logger.info('Wall upgrade: batch still unaffordable after remove %d/%d', (attempt + 1), _WALL_REMOVE_ATTEMPTS)
         return (frame, pair)
 
+    def _find_upgrade_more_button(self, frame):
+        """Locate the wall bar's 'Upgrade More' button via template or stacked OCR ('Upgrade' over 'More')."""
+        if frame is None or getattr(frame, 'size', 0) == 0:
+            return (None, None)
+        bot_roi = VisionService.bottom_half_region(frame)
+        pt = self.vision.find_template(frame, 'upgrademore.png', threshold=0.75, region=bot_roi)
+        if pt[0] is not None:
+            return pt
+        fh, fw = frame.shape[:2]
+        bar_roi = (int(fw * 0.15), int(fh * 0.72), int(fw * 0.58), int(fh * 0.20))
+        upscale = 3 if fw <= 1400 else 2
+        words = (self.vision.find_words_ocr(frame, region=bar_roi, white_text=True, brightness_floor=210, roi_upscale=upscale, tesseract_config='--psm 11') or [])
+        clean = lambda s: ''.join(ch for ch in str(s).lower() if ch.isalpha())
+        more_words = [w for w in words if clean(w.text) == 'more' and float(getattr(w, 'confidence', 0) or 0) >= 60]
+        upg_words = [w for w in words if 'upgrade' in clean(w.text) and float(getattr(w, 'confidence', 0) or 0) >= 50]
+        for mw in more_words:
+            mcx = mw.left + (mw.width // 2)
+            for uw in upg_words:
+                ucx = uw.left + (uw.width // 2)
+                dy = mw.top - uw.top
+                if 0 < dy <= max(20, int(fh * 0.06)) and abs(mcx - ucx) <= max(30, int(fw * 0.04)):
+                    return (mcx, (uw.top + mw.top + mw.height) // 2)
+        confident_more = [w for w in more_words if float(getattr(w, 'confidence', 0) or 0) >= 75]
+        if len(confident_more) == 1:
+            mw = confident_more[0]
+            return (mw.left + (mw.width // 2), max(0, mw.top - int(fh * 0.01)))
+        return (None, None)
+
+    def _upgrade_single_wall_from_bar(self, frame):
+        """Fallback on an open Wall bar: click an affordable (non-red) Elixir/Gold 'Upgrade' button and confirm."""
+        if frame is None or getattr(frame, 'size', 0) == 0:
+            return False
+        fh, fw = frame.shape[:2]
+        bar_roi = (int(fw * 0.15), int(fh * 0.68), int(fw * 0.58), int(fh * 0.24))
+        upscale = 3 if fw <= 1400 else 2
+        clean = lambda s: ''.join(ch for ch in str(s).lower() if ch.isalpha())
+        candidates = []
+        for floor in (210, 185):
+            words = (self.vision.find_words_ocr(frame, region=bar_roi, white_text=True, brightness_floor=floor, roi_upscale=upscale, tesseract_config='--psm 11') or [])
+            more_words = [w for w in words if clean(w.text) == 'more']
+            upg_words = [w for w in words if clean(w.text) == 'upgrade' and float(getattr(w, 'confidence', 0) or 0) >= 65 and w.left >= int(fw * 0.35)]
+            for uw in upg_words:
+                ucx = uw.left + (uw.width // 2)
+                if any(0 < (mw.top - uw.top) <= int(fh * 0.06) and abs((mw.left + mw.width // 2) - ucx) <= int(fw * 0.04) for mw in more_words):
+                    continue
+                y0 = max(0, uw.top - int(fh * 0.082))
+                y1 = max(y0 + 1, uw.top - int(fh * 0.052))
+                x0 = max(0, uw.left - int(fw * 0.015))
+                x1 = min(fw, uw.left + uw.width + int(fw * 0.030))
+                patch = frame[y0:y1, x0:x1]
+                if patch.size == 0:
+                    continue
+                red = VisionService.red_hue_fraction(patch, sat_floor=90, val_floor=120)
+                if red >= 0.05:
+                    continue
+                pink = VisionService.pink_fraction(patch)
+                yellow = VisionService.yellow_fraction(patch)
+                if pink >= 0.025 and pink >= yellow:
+                    candidates.append((0, (ucx, uw.top - int(fh * 0.02)), 'elixir'))
+                elif yellow >= 0.025:
+                    candidates.append((1, (ucx, uw.top - int(fh * 0.02)), 'gold'))
+            if candidates:
+                break
+        if not candidates:
+            return False
+        candidates.sort(key=lambda item: item[0])
+        _, click_pt, kind = candidates[0]
+        logger.info('Wall upgrade: clicking single-wall %s Upgrade button at %s', kind, click_pt)
+        self.input.click(*click_pt, pause=0.35, rand=False)
+        confirm_roi = (int(fw * 0.35), int(fh * 0.45), int(fw * 0.50), int(fh * 0.45))
+        stop_ev = getattr(self, 'stop_event', None)
+        for attempt in range(4):
+            if attempt:
+                if stop_ev is not None:
+                    if stop_ev.wait(0.25):
+                        return True
+                else:
+                    time.sleep(0.25)
+            confirm = self.window.screenshot()
+            if confirm is None:
+                continue
+            ox, oy = self.vision.find_template(confirm, 'okay.png', threshold=0.65, region=confirm_roi)
+            if not ox:
+                ox, oy = find_ui_label(confirm, self.vision, ('Confirm', 'Okay'), region=confirm_roi, min_confidence=45)
+            if ox:
+                self.input.click(ox, oy, pause=0.25, rand=False)
+                logger.info('Wall upgrade: confirmed single-wall upgrade at (%d, %d)', ox, oy)
+                break
+        return True
+
     def _upgrade_walls(self):
-        """Open builder menu, scroll to Wall, add walls → remove if both red → Okay."""
+        """Open builder menu, scroll to Wall, click Upgrade More → batch or single wall confirm."""
         if getattr(self, '_advisor', None) is None:
             self._advisor = UpgradeAdvisor(self.window, self.input, self.vision, self.config, self.stop_event)
         if not self._advisor._open_builder_popup():
@@ -984,13 +1173,13 @@ class Bot:
             self._check_stop()
             frame, found = self._find_wall_row_once()
             if found:
-                if candidate and abs((found[1] - candidate[1])) <= self.config.scale_scalar(_WALL_ROW_STABLE_TOL):
+                if scrolls == 0 or (candidate and abs((found[1] - candidate[1])) <= self.config.scale_scalar(_WALL_ROW_STABLE_TOL)):
                     wall_pt = found
                     if scrolls:
                         logger.info('Wall upgrade: Wall row found after %d scroll nudge(s)', scrolls)
                     break
                 candidate = found
-                if self.stop_event.wait(0.25):
+                if self.stop_event.wait(0.15):
                     return None
             else:
                 candidate = None
@@ -1006,48 +1195,42 @@ class Bot:
                 scrolls += 1
                 if scrolls >= _WALL_MENU_SCROLL_STEPS:
                     break
-                self.input.scroll(*self._wall_menu_scroll_point(), _WALL_MENU_WHEEL_CLICKS)
-                if not self.stop_event.wait(0.5):
+                self.input.scroll(*self._wall_menu_scroll_point(), _WALL_MENU_WHEEL_CLICKS, fast=True)
+                if not self.stop_event.wait(0.3):
                     continue
                 return None
         if not wall_pt:
             logger.info('Wall upgrade: no Wall row in the builder list — skipping this pass')
             self._deselect_wall_ui()
             return None
-        self.input.click(*wall_pt, pause=0.6, rand=False)
+        self.input.click(*wall_pt, pause=0.45, rand=False)
         umx, umy = (None, None)
-        frame = None
-        for _ in range(8):
+        bar_frame = None
+        for _attempt in range(6):
             self._check_stop()
-            frame = self.window.screenshot()
-            if frame is None:
+            bar_frame = self.window.screenshot()
+            if bar_frame is None:
                 return None
-            self._update_config_size(frame)
-            bot_roi = VisionService.bottom_half_region(frame)
-            umx, umy = self.vision.find_template(frame, 'upgrademore.png', region=bot_roi)
+            self._update_config_size(bar_frame)
+            umx, umy = self._find_upgrade_more_button(bar_frame)
             if umx:
                 break
-            if not self.stop_event.wait(0.5):
+            if not self.stop_event.wait(0.3):
                 continue
             return None
         if not umx:
-            logger.info('Wall upgrade: upgrademore.png not visible after Wall row click — dismissing and skipping this pass')
-            if frame is not None:
-                try:
-                    import time as _time
-                    import cv2 as _cv2
-                    from app.utils.common import get_user_app_data_dir
-                    dbg = (get_user_app_data_dir() / 'debug')
-                    dbg.mkdir(parents=True, exist_ok=True)
-                    path = (dbg / f"wallrow_{int(_time.time())}.jpg")
-                    _cv2.imwrite(str(path), frame, [_cv2.IMWRITE_JPEG_QUALITY, 88])
-                    logger.info('Wall upgrade: post-click frame saved to %s', path)
-                except Exception:
-                    logger.debug('Wall upgrade: wallrow debug dump failed', exc_info=True)
-                self._dismiss_okay_or_exit_on_frame(frame)
+            if bar_frame is not None and self._upgrade_single_wall_from_bar(bar_frame):
+                return None
+            logger.info('Wall upgrade: Upgrade More not visible after Wall row click — dismissing and skipping this pass')
+            if bar_frame is not None:
+                _dump_debug_frame(bar_frame, 'wallrow')
+                self._dismiss_okay_or_exit_on_frame(bar_frame)
             return None
         self.input.click(umx, umy, pause=0.4, rand=False)
-        if not self._wait_for_wall_batch_popup():
+        if not self._wait_for_wall_batch_popup(polls=5):
+            cur = self.window.screenshot()
+            if cur is not None and self._upgrade_single_wall_from_bar(cur):
+                return None
             logger.info('Wall upgrade: the batch popup never opened after Upgrade More — dismissing')
             self._deselect_wall_ui()
             return None
@@ -1128,12 +1311,14 @@ class Bot:
                             if self.stop_event.wait(0.5):
                                 return (None, None)
                             continue
-                    sx, sy = self._match_ui_control(frame, 'surrender.png')
+                    sx, sy = self.vision.find_template(frame, 'surrender.png', threshold=0.75)
                     if sx:
                         logger.warning('Attack wait: live battle detected (surrender visible) — leaving it to recovery')
                         return (None, None)
                     search_region = self._search_region_for_template(frame, 'attack.png', None, None, 200)
-                    ax, ay = self._match_ui_control(frame, 'attack.png', region=search_region)
+                    ax, ay = self.vision.find_template(frame, 'attack.png', threshold=0.70, region=search_region)
+                    if not ax:
+                        ax, ay = find_navigation_fallback(frame, self.vision, 'attack.png', region=search_region)
                     if ax:
                         return (ax, ay)
                     self._nudge_view_to_reveal_attack()
@@ -1168,55 +1353,54 @@ class Bot:
         self._maybe_idle(deadline)
         cb = getattr(self, '_status_callback', None)
         troop_failures = 0
-        if deadline is not None:
-            while time.time() < deadline:
-                self._check_stop()
-                outcome = self._find_match_and_attack(method_id, ranked_fill)
-                self._return_home()
-                self._home_screen_recovery()
-                if outcome == 'ranked_limit':
-                    return None
-                if outcome == 'troop':
-                    troop_failures += 1
-                    if troop_failures >= _TROOP_FAILURE_LIMIT:
-                        if deadline is None:
-                            msg = f"Troops not found {troop_failures} times in a row — backing off {(_IDLE_RECHECK_SECONDS // 60)}m, then retrying (run until maxed)."
-                            logger.warning(msg)
-                            if cb:
-                                cb(msg)
-                            troop_failures = 0
-                            if self.stop_event.wait(_IDLE_RECHECK_SECONDS):
-                                return None
-                            self._home_screen_recovery()
-                        msg = f"Troops not found {troop_failures} times in a row — stopping. Check the army / saved recipe."
+        while deadline is None or time.time() < deadline:
+            self._check_stop()
+            outcome = self._find_match_and_attack(method_id, ranked_fill)
+            self._return_home()
+            self._home_screen_recovery()
+            if outcome == 'ranked_limit':
+                return None
+            if outcome == 'troop':
+                troop_failures += 1
+                if troop_failures >= _TROOP_FAILURE_LIMIT:
+                    if deadline is None:
+                        msg = f"Troops not found {troop_failures} times in a row — backing off {(_IDLE_RECHECK_SECONDS // 60)}m, then retrying (run until maxed)."
                         logger.warning(msg)
                         if cb:
                             cb(msg)
-                        return None
-                    msg = f"Troops not found ({troop_failures}/{_TROOP_FAILURE_LIMIT}) — retrying in {_TROOP_RETRY_WAIT_SECONDS}s."
+                        troop_failures = 0
+                        if self.stop_event.wait(_IDLE_RECHECK_SECONDS):
+                            return None
+                        self._home_screen_recovery()
+                    msg = f"Troops not found {troop_failures} times in a row — stopping. Check the army / saved recipe."
                     logger.warning(msg)
                     if cb:
                         cb(msg)
-                    self._multi_run_collect_home_village_resources()
-                    if self.stop_event.wait(_TROOP_RETRY_WAIT_SECONDS):
-                        return None
-                else:
-                    troop_failures = 0
-                self._maybe_clan_assist()
-                self._maybe_auto_research()
-                self._maybe_upgrade_walls(upgrade_walls)
-                self._maybe_auto_upgrade()
-                self._maybe_idle(deadline)
-                self.input.scroll(*self._scroll_point(), 5)
-                if self.stop_event.wait(random.uniform(0.15, 0.25)):
                     return None
-                if star_bonus and self._is_star_bonus_claimed():
-                    logger.info('Star bonus claimed (star icons no longer visible). Stopping.')
+                msg = f"Troops not found ({troop_failures}/{_TROOP_FAILURE_LIMIT}) — retrying in {_TROOP_RETRY_WAIT_SECONDS}s."
+                logger.warning(msg)
+                if cb:
+                    cb(msg)
+                self._multi_run_collect_home_village_resources()
+                if self.stop_event.wait(_TROOP_RETRY_WAIT_SECONDS):
                     return None
-                if deadline is None:
-                    continue
-                if time.time() < deadline:
-                    continue
+            else:
+                troop_failures = 0
+            self._maybe_clan_assist()
+            self._maybe_auto_research()
+            self._maybe_upgrade_walls(upgrade_walls)
+            self._maybe_auto_upgrade()
+            self._maybe_idle(deadline)
+            self.input.scroll(*self._scroll_point(), 5)
+            if self.stop_event.wait(random.uniform(0.15, 0.25)):
+                return None
+            if star_bonus and self._is_star_bonus_claimed():
+                logger.info('Star bonus claimed (star icons no longer visible). Stopping.')
+                return None
+            if deadline is None:
+                continue
+            if time.time() < deadline:
+                continue
 
     def _run_builder_base_loop(self, duration_seconds, star_bonus=False):
         """Builder Base farming: Attack → Find Now → Baby Dragon deploy → end battle or surrender → Return Home."""
@@ -1634,7 +1818,7 @@ class Bot:
 
             gold, elixir, de = self.loot_ocr.read_battle_loot(frame)
             if gold == 0 and elixir == 0 and de == 0:
-                alt = self._read_base_loot(polls=2)
+                alt = self._read_base_loot(polls=1)
                 if alt:
                     gold, elixir, de = alt
 
@@ -1691,7 +1875,7 @@ class Bot:
     def _battle_prep_visible(self, frame):
         """True while the battle-prep controls (Surrender / End Battle) are on screen."""
         for name in ('surrender.png', 'endbattle.png'):
-            x, _y = self._match_ui_control(frame, name)
+            x, _y = self.vision.find_template(frame, name, threshold=0.70)
             if not x:
                 continue
             return True
@@ -1811,12 +1995,19 @@ class Bot:
 
     def _return_home(self):
         """Dismiss Okay if present, then wait for ``returnhome.png`` (+ ``returnhome2.png`` on 16:10) or ``chestclaim.png`` (mutually exclusive)."""
-        ox, oy = self._wait_for_image('okay.png', timeout=10)
+        ox, oy = self._wait_for_image('okay.png', timeout=5, error=False)
         if ox:
             self.input.click(ox, oy, pause=0.1)
         kind, hx, hy = self._wait_for_return_home_or_chest_claim(timeout=10)
         if kind == 'return' and hx:
             self.input.click(hx, hy, pause=0.1)
+            t_start = time.time()
+            while (time.time() - t_start) < 7.0:
+                if self.stop_event.wait(0.35):
+                    return ox is not None
+                t_frame = self.window.screenshot()
+                if t_frame is not None and (self._detect_village_type(t_frame) is not None or is_village_hud(t_frame, self.vision)):
+                    break
             return ox is not None
         if kind == 'chest' and hx:
             logger.info('Post-battle UI: chestclaim.png (replacing return home); running chest flow')
@@ -1832,36 +2023,38 @@ class Bot:
     Returns (``"return"`` | ``"chest"``, x, y) or (None, None, None) on timeout.
     """
         start = time.time()
+        next_ocr_time = start + 1.2
         while (time.time() - start) < timeout:
             self._check_stop()
             frame = self.window.screenshot()
             if frame is None:
-                if self.stop_event.wait(0.5):
+                if self.stop_event.wait(0.3):
                     return (None, None, None)
-            else:
-                self._update_config_size(frame)
-                if self._battle_rewards.handle(frame):
-                    continue
+                continue
+            self._update_config_size(frame)
+            if self._battle_rewards.handle(frame):
+                continue
             rx, ry = (None, None)
             returnhome_tpls = ('returnhome.png', 'returnhome2.png') if self.config.aspect_key == ASPECT_16_10 else ('returnhome.png',)
             for tpl in returnhome_tpls:
-                rx, ry = self._match_ui_control(frame, tpl)
-                if not rx:
-                    continue
-                break
+                rx, ry = self.vision.find_template(frame, tpl, threshold=0.72)
+                if rx:
+                    break
+            if not rx and time.time() >= next_ocr_time:
+                next_ocr_time = time.time() + 1.5
+                for tpl in returnhome_tpls:
+                    rx, ry = find_navigation_fallback(frame, self.vision, tpl)
+                    if rx:
+                        break
             if rx:
                 self._record_raid_result(frame)
                 return ('return', rx, ry)
-            cx, cy = self.vision.find_template(frame, 'chestclaim.png')
+            cx, cy = self.vision.find_template(frame, 'chestclaim.png', threshold=0.75)
             if cx:
                 self._record_raid_result(frame)
                 return ('chest', cx, cy)
-            if self.stop_event.wait(0.5):
+            if self.stop_event.wait(0.25):
                 return (None, None, None)
-            if (time.time() - start) < timeout:
-                continue
-            if (time.time() - start) < timeout:
-                continue
         logger.warning('Timeout waiting for returnhome.png / returnhome2.png (16:10) or chestclaim.png')
         return (None, None, None)
 
@@ -1963,66 +2156,89 @@ class Bot:
 
     def _home_screen_recovery(self):
         """Ensures we are back at home screen. Escapes popups, stray screens, live battles, and end screens."""
-        for _ in range(20):
+        for _ in range(15):
             self._check_stop()
             frame = self.window.screenshot()
             if frame is None:
-                if self.stop_event.wait(1):
+                if self.stop_event.wait(0.5):
                     return None
-            else:
-                self._update_config_size(frame)
-                if self._battle_rewards.handle(frame):
-                    continue
-                if self._dismiss_okay_or_exit_on_frame(frame):
-                    if self.stop_event.wait(0.3):
+                continue
+
+            self._update_config_size(frame)
+            if self._battle_rewards.handle(frame):
+                continue
+
+            # First: check if we are ALREADY back at home village (instant check)
+            if (self._detect_village_type(frame) is not None or is_village_hud(frame, self.vision)):
+                self._reload_first_seen = None
+                return None
+
+            # Handle dismissable popups
+            if self._dismiss_okay_or_exit_on_frame(frame):
+                if self.stop_event.wait(0.3):
+                    return None
+                continue
+
+            # Check for Return Home (post-battle result screen)
+            rx, ry = self.vision.find_template(frame, 'returnhome.png', threshold=0.72)
+            if not rx and self.config.aspect_key == ASPECT_16_10:
+                rx, ry = self.vision.find_template(frame, 'returnhome2.png', threshold=0.72)
+            if not rx:
+                rx, ry = find_navigation_fallback(frame, self.vision, 'returnhome.png')
+            if rx:
+                self._record_raid_result(frame)
+                logger.info('Recovery: clicking Return Home')
+                self.input.click(rx, ry, pause=0.25)
+                # Wait for transition back to home village
+                trans_start = time.time()
+                while (time.time() - trans_start) < 7.0:
+                    if self.stop_event.wait(0.35):
                         return None
-                else:
-                    chx, chy = self._find_capital_return_home_button(frame)
-                    if chx:
-                        logger.info('Recovery: Capital screen detected — clicking Return Home')
-                        self.input.click(chx, chy, pause=0.3)
-                        if self.stop_event.wait(0.5):
+                    t_frame = self.window.screenshot()
+                    if t_frame is not None and (self._detect_village_type(t_frame) is not None or is_village_hud(t_frame, self.vision)):
+                        logger.info('Recovery: Home Village confirmed after Return Home')
+                        return None
+                continue
+
+            # Check for live battle (surrender)
+            sx, sy = self.vision.find_template(frame, 'surrender.png', threshold=0.75)
+            if sx:
+                logger.info('Recovery: live battle — surrendering to get home')
+                self.input.click(sx, sy, pause=0.25)
+                if self.stop_event.wait(0.5):
+                    return None
+                continue
+
+            # Check for Capital screen return home
+            chx, chy = self._find_capital_return_home_button(frame)
+            if chx:
+                logger.info('Recovery: Capital screen detected — clicking Return Home')
+                self.input.click(chx, chy, pause=0.3)
+                if self.stop_event.wait(0.5):
+                    return None
+                continue
+
+            # Check for reload dialog
+            if get_template_path('reload.png').exists():
+                lx, ly = self.vision.find_template(frame, 'reload.png')
+                if lx:
+                    now = time.monotonic()
+                    first = getattr(self, '_reload_first_seen', None)
+                    if first is None:
+                        self._reload_first_seen = now
+                        logger.warning('Recovery: connection-lost dialog detected — waiting %ds before reloading (another device may be using the account)', _RELOAD_GRACE_SECONDS)
+                    elif (now - first) >= _RELOAD_GRACE_SECONDS:
+                        logger.warning('Recovery: connection-lost dialog persisted — clicking RELOAD')
+                        self.input.click(lx, ly, pause=1.0)
+                        self._reload_first_seen = None
+                        if self.stop_event.wait(10):
                             return None
-                        continue
-                    sx, sy = self._match_ui_control(frame, 'surrender.png')
-                    if sx:
-                        logger.info('Recovery: live battle — surrendering to get home')
-                        self.input.click(sx, sy, pause=0.3)
-                        if self.stop_event.wait(0.5):
-                            return None
-                    else:
-                        rx, ry = self._match_ui_control(frame, 'returnhome.png')
-                        if not rx and self.config.aspect_key == ASPECT_16_10:
-                            rx, ry = self._match_ui_control(frame, 'returnhome2.png')
-                        if rx:
-                            self._record_raid_result(frame)
-                            logger.info('Recovery: clicking Return Home')
-                            self.input.click(rx, ry, pause=0.3)
-                            if self.stop_event.wait(0.5):
-                                return None
-                        elif get_template_path('reload.png').exists():
-                            lx, ly = self.vision.find_template(frame, 'reload.png')
-                            if lx:
-                                now = time.monotonic()
-                                first = getattr(self, '_reload_first_seen', None)
-                                if first is None:
-                                    self._reload_first_seen = now
-                                    logger.warning('Recovery: connection-lost dialog detected — waiting %ds before reloading (another device may be using the account)', _RELOAD_GRACE_SECONDS)
-                                elif (now - first) >= _RELOAD_GRACE_SECONDS:
-                                    logger.warning('Recovery: connection-lost dialog persisted — clicking RELOAD')
-                                    self.input.click(lx, ly, pause=1.0)
-                                    self._reload_first_seen = None
-                                    if self.stop_event.wait(10):
-                                        return None
-                                if self.stop_event.wait(2):
-                                    return None
-                            else:
-                                if (self._detect_village_type(frame) is not None or is_village_hud(frame, self.vision)):
-                                    self._reload_first_seen = None
-                                    self._finish_unread_raid('home reached without a readable result screen')
-                                    return None
-                                if self.stop_event.wait(1):
-                                    continue
+                    if self.stop_event.wait(2):
+                        return None
+                    continue
+
+            if self.stop_event.wait(0.5):
+                return None
 
     def _open_account_settings(self, timeout=10):
         """Open legacy Settings or the October Profile → Settings route.
@@ -2159,23 +2375,31 @@ class Bot:
         return (None, None)
 
     def _detect_village_type(self, frame=None):
-        """Identify the village from builder portraits in either HUD layout."""
+        """Identify the village from builder portraits or primary navigation buttons."""
         if frame is None:
             frame = self.window.screenshot()
-        if frame is None or frame.size == 0:
+        if frame is None or getattr(frame, 'size', 0) == 0:
             return None
         self._update_config_size(frame)
         top_roi = VisionService.top_half_region(frame)
-        mx, my = self._match_ui_control(frame, 'mbuilder.png', region=top_roi)
+        mx, my = self.vision.find_template(frame, 'mbuilder.png', threshold=0.70, region=top_roi)
         if mx:
             return 'builder'
         hx, hy = self._find_home_village_builder(frame, top_roi)
         if hx:
             return 'home'
         for template in _HOME_VILLAGE_BUILDER_TEMPLATES:
-            if self._match_ui_control(frame, template, region=top_roi)[0] is None:
-                continue
+            pt = self.vision.find_template(frame, template, threshold=0.68, region=top_roi)
+            if pt[0] is not None:
+                return 'home'
+        # Fast fallback: check primary village buttons (attack.png or build.png)
+        ax, _ = self.vision.find_template(frame, 'attack.png', threshold=0.68)
+        if ax is not None:
             return 'home'
+        bx, _ = self.vision.find_template(frame, 'build.png', threshold=0.68)
+        if bx is not None:
+            return 'home'
+        return None
 
     def _go_to_builder_base_with_boat(self):
         """Home Village → Builder Base via ``boat.png``."""
@@ -2455,60 +2679,83 @@ class Bot:
         if point[0] is not None:
             return point
         if template in (*_HOME_VILLAGE_BUILDER_TEMPLATES, 'mbuilder.png'):
-            height, width = frame.shape[:2]
-            new_hud = ((width // 2), (height // 2), (width - (width // 2)), (height - (height // 2)))
-            return self.vision.find_template(frame, template, threshold=threshold, region=new_hud)
+            alt = self.vision.find_template(frame, template, threshold=threshold - 0.1, region=region)
+            if alt[0] is not None:
+                return alt
+            return (None, None)
         return find_navigation_fallback(frame, self.vision, template, region=region)
 
     def _wait_for_any_image(self, templates, timeout=10, error=True, threshold=0.8, region=None, region_from_frame=None):
-        """First ordered template match wins (checked left-to-right each frame)."""
+        """First ordered template match wins (checked left-to-right each frame). Fast template matching with throttled OCR fallback."""
         start = time.time()
+        next_ocr_time = start + 1.2
         while (time.time() - start) < timeout:
             self._check_stop()
             frame = self.window.screenshot()
             if frame is None:
-                if self.stop_event.wait(0.5):
+                if self.stop_event.wait(0.25):
                     return (None, None)
-            else:
-                self._update_config_size(frame)
-                if self._battle_rewards.handle(frame):
-                    continue
+                continue
+            self._update_config_size(frame)
+            if self._battle_rewards.handle(frame):
+                continue
             search_region = region
             if search_region is None and region_from_frame is not None:
                 search_region = region_from_frame(frame)
+
+            # Pass 1: Fast OpenCV template matching across all candidate templates (2ms each)
             for template in templates:
                 tpl_region = search_region
                 if tpl_region is None:
                     tpl_region = self._search_region_for_template(frame, template, None, None, 200)
-                x, y = self._match_ui_control(frame, template, threshold=threshold, region=tpl_region)
-                if not x:
-                    continue
-                return (x, y)
-            if self.stop_event.wait(0.5):
+                pt = self.vision.find_template(frame, template, threshold=threshold, region=tpl_region)
+                if pt[0] is not None:
+                    return pt
+
+            # Pass 2: Throttled OCR fallback if template hasn't matched after initial wait
+            now = time.time()
+            if now >= next_ocr_time:
+                next_ocr_time = now + 1.5
+                for template in templates:
+                    x, y = find_navigation_fallback(frame, self.vision, template, region=search_region)
+                    if x:
+                        return (x, y)
+
+            if self.stop_event.wait(0.25):
                 return (None, None)
-            if (time.time() - start) < timeout:
-                continue
-            if (time.time() - start) < timeout:
-                continue
         if error:
             logger.warning(f"Timeout waiting for any of {templates}")
         return (None, None)
 
     def _wait_for_image(self, template, timeout=10, error=True, region=None, y_anchor=None, y_slop=200, threshold=0.8):
         start = time.time()
+        next_ocr_time = start + 1.2
         while (time.time() - start) < timeout:
             self._check_stop()
             frame = self.window.screenshot()
             if frame is None:
+                if self.stop_event.wait(0.2):
+                    return (None, None)
                 continue
             self._update_config_size(frame)
             if self._battle_rewards.handle(frame):
                 continue
             search_region = self._search_region_for_template(frame, template, region, y_anchor, y_slop)
-            x, y = self._match_ui_control(frame, template, threshold=threshold, region=search_region)
-            if x:
+
+            # Fast OpenCV template matching first
+            x, y = self.vision.find_template(frame, template, threshold=threshold, region=search_region)
+            if x is not None:
                 return (x, y)
-            if self.stop_event.wait(0.5):
+
+            # Throttled OCR fallback
+            now = time.time()
+            if now >= next_ocr_time:
+                next_ocr_time = now + 1.5
+                fx, fy = find_navigation_fallback(frame, self.vision, template, region=search_region)
+                if fx is not None:
+                    return (fx, fy)
+
+            if self.stop_event.wait(0.25):
                 return (None, None)
         if error:
             logger.warning(f"Timeout waiting for {template}")

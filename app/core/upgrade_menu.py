@@ -86,31 +86,60 @@ def detect_research_menu(frame):
     """Recognize Army Upgrades only; never qualifies as a building menu."""
     return _detect_upgrade_cards(frame, research=True)
 
+def _extract_card_candidates(contours, title_left, title_right, title_bottom, fh, fw):
+    margin = int(fw * 0.03)
+    candidates = []
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        if x > (title_left + margin):
+            continue
+        if (x + w) < (title_right - margin):
+            continue
+        if y <= title_bottom:
+            continue
+        if w < (fh * 0.34):
+            continue
+        if not ((fh * 0.035) <= h <= (fh * 0.25)):
+            continue
+        if (y + h) > (fh * 0.90):
+            continue
+        candidates.append((x, y, w, h))
+    return candidates
+
 def _detect_upgrade_cards(frame, research):
     if frame is None or frame.size == 0:
         return None
     fh, fw = frame.shape[:2]
-    words = VisionService.find_words_ocr(frame, region=(int((fw * 0.5)), 0, (fw - int((fw * 0.5))), int((fh * 0.08))), white_text=True, brightness_floor=210, roi_upscale=3)
-    lines = VisionService.cluster_ocr_boxes_by_y(words, max(8, int((fh * 0.025))))
+    header_region = (int(fw * 0.45), 0, fw - int(fw * 0.45), int(fh * 0.13))
     title = None
-    for line in lines:
-        text = _normalize_label(_line_text(line))
-        research_title = [w for w in sorted(line, key=(lambda w: w.left)) if _normalize_label(w.text) in ('army', 'upgrades')]
-        if research:
-            matches = (
-                _normalize_label(_line_text(research_title)) == 'army upgrades'
-                and all(w.confidence >= 60 for w in research_title)
-                and (research_title[1].left - (research_title[0].left + research_title[0].width) < max(w.height for w in research_title) * 2)
-            )
-        else:
-            matches = (('building' in text and 'heroes' in text) or 'buildingandheroes' in text.replace(' ', ''))
-        if not matches:
-            continue
-        if research:
-            title = research_title
-        else:
-            title = [w for w in line if 'building' in w.text.lower() or 'heroes' in w.text.lower()]
-        break
+    for floor in (210, 180):
+        words = VisionService.find_words_ocr(frame, region=header_region, white_text=True, brightness_floor=floor, roi_upscale=3)
+        lines = VisionService.cluster_ocr_boxes_by_y(words, max(8, int(fh * 0.025)))
+        for line in lines:
+            text = _normalize_label(_line_text(line))
+            if research:
+                research_title = [w for w in sorted(line, key=(lambda w: w.left)) if _normalize_label(w.text) in ('army', 'upgrades')]
+                matches = (
+                    _normalize_label(_line_text(research_title)) == 'army upgrades'
+                    and len(research_title) >= 2
+                    and all(w.confidence >= 60 for w in research_title)
+                    and (research_title[1].left - (research_title[0].left + research_title[0].width) < max(w.height for w in research_title) * 2)
+                )
+                if matches:
+                    title = research_title
+                    break
+            else:
+                compact = ''.join(ch for ch in text if ch.isalpha())
+                matches = (
+                    ('building' in compact and 'hero' in compact)
+                    or difflib.SequenceMatcher(None, compact, 'buildingsheroes').ratio() >= 0.78
+                )
+                if matches:
+                    matched_words = [w for w in line if any(k in w.text.lower() for k in ('build', 'hero'))]
+                    title = matched_words if matched_words else list(line)
+                    break
+        if title:
+            break
     if not title:
         return None
     title_left = min((w.left for w in title))
@@ -119,32 +148,17 @@ def _detect_upgrade_cards(frame, research):
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
     fill = cv2.inRange(hsv, (8, 45, 115), (25, 180, 230))
     contours, _ = cv2.findContours(fill, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    filled = [c for c in contours if cv2.boundingRect(c)[2] >= (fh * 0.4) if cv2.boundingRect(c)[1] > title_bottom]
-    if filled:
-        contours = filled
-    else:
-        edges = cv2.Canny(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), 50, 150)
-        contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    filled = [c for c in contours if cv2.boundingRect(c)[2] >= (fh * 0.34) and cv2.boundingRect(c)[1] > title_bottom]
+    used_filled = False
     candidates = []
-    for contour in contours:
-        x, y, w, h = cv2.boundingRect(contour)
-        if not x <= title_left:
-            continue
-        if not (x + w) >= title_right:
-            continue
-        if not y > title_bottom:
-            continue
-        if not w >= (fh * 0.4):
-            continue
-        if (fh * 0.035) <= h:
-            if not h <= (fh * 0.23):
-                continue
-        else:
-            continue
-        if not (y + h) <= (fh * 0.89):
-            continue
-        candidates.append((x, y, w, h))
-    if filled and candidates:
+    if filled:
+        candidates = _extract_card_candidates(filled, title_left, title_right, title_bottom, fh, fw)
+        used_filled = bool(candidates)
+    if not candidates:
+        edges = cv2.Canny(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), 50, 150)
+        edge_contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        candidates = _extract_card_candidates(edge_contours, title_left, title_right, title_bottom, fh, fw)
+    if used_filled and candidates:
         heights = sorted((c[3] for c in candidates))
         typical = heights[(len(heights) // 2)]
         candidates = [c for c in candidates if (typical * 0.8) <= c[3] <= (typical * 1.3)]
@@ -201,7 +215,7 @@ def _parse_build_cards(frame, layout, initial_section, batch_labels=False, targe
     if batch_labels:
         masked = np.zeros_like(frame)
         for cx, cy, cw, ch in layout.cards:
-            x, y, width, height = (int((cx + (cw * 0.15))), (cy + 4), int((cw * 0.55)), int((ch * 0.45)))
+            x, y, width, height = (int((cx + (cw * 0.12))), (cy + 4), int((cw * 0.58)), int((ch * 0.62)))
             masked[y:(y + height), x:(x + width)] = frame[y:(y + height), x:(x + width)]
             continue
         left = min((card[0] for card in layout.cards))
@@ -210,11 +224,14 @@ def _parse_build_cards(frame, layout, initial_section, batch_labels=False, targe
         batch_words = (VisionService.find_words_ocr(masked, region=(left, top, (frame.shape[1] - left), (bottom - top)), white_text=True, brightness_floor=210, roi_upscale=3, tesseract_config='--psm 11') or [])
     for cx, cy, cw, ch in layout.cards:
         if batch_words is None:
-            label_words = (VisionService.find_words_ocr(frame, region=(int((cx + (cw * 0.15))), (cy + 4), int((cw * 0.55)), int((ch * 0.45))), white_text=True, brightness_floor=210, roi_upscale=3, tesseract_config='--psm 7') or [])
+            label_roi = (int(cx + (cw * 0.12)), (cy + 4), int(cw * 0.58), int(ch * 0.62))
+            label_words = (VisionService.find_words_ocr(frame, region=label_roi, white_text=True, brightness_floor=210, roi_upscale=3, tesseract_config='--psm 7') or [])
+            if not any(re.search('[A-Za-z]', w.text) for w in label_words):
+                label_words = (VisionService.find_words_ocr(frame, region=label_roi, white_text=True, brightness_floor=180, roi_upscale=3, tesseract_config='--psm 11') or [])
         else:
             label_words = [
                 word for word in batch_words
-                if (cy + 4) <= (word.top + (word.height / 2)) <= ((cy + 4) + int(ch * 0.45))
+                if (cy + 4) <= (word.top + (word.height / 2)) <= ((cy + 4) + int(ch * 0.62))
             ]
         label_words = [w for w in label_words if re.search('[A-Za-z]', w.text)]
         label_lines = _collect_label_lines(label_words)
@@ -293,7 +310,56 @@ def _normalize_label(text):
     return ' '.join((text or '').lower().split())
 
 def is_wall_row(row):
-    return any((t.startswith('wall') for t in _normalize_label(row.label).split()))
+    return any((t.startswith('wall') or t in ('wail', 'wal1') for t in _normalize_label(row.label).split()))
+
+def find_wall_card_in_panel(frame, layout):
+    """Fast batch OCR scan of an open Buildings & Heroes layout for a Wall card.
+
+    Avoids section-header and price-digit OCR per scroll step. Prefers the first
+    non-red (affordable) Wall card center, or returns the first Wall card center.
+    """
+    if frame is None or layout is None or not layout.cards:
+        return None
+    masked = np.zeros_like(frame)
+    for cx, cy, cw, ch in layout.cards:
+        x, y = int(cx + (cw * 0.12)), (cy + 4)
+        w, h = int(cw * 0.58), int(ch * 0.62)
+        masked[y:(y + h), x:(x + w)] = frame[y:(y + h), x:(x + w)]
+    left = min(c[0] for c in layout.cards)
+    top = min(c[1] for c in layout.cards)
+    bottom = max(c[1] + c[3] for c in layout.cards)
+    words = (VisionService.find_words_ocr(masked, region=(left, top, (frame.shape[1] - left), (bottom - top)), white_text=True, brightness_floor=210, roi_upscale=3, tesseract_config='--psm 11') or [])
+    first_single = None
+    fallback = None
+    for cx, cy, cw, ch in layout.cards:
+        card_words = [
+            w for w in words
+            if (cy + 4) <= (w.top + (w.height / 2)) <= ((cy + 4) + int(ch * 0.62))
+            and re.search('[A-Za-z0-9]', w.text)
+        ]
+        if not card_words:
+            continue
+        lines = _collect_label_lines(card_words)
+        if not lines:
+            continue
+        name_line = lines[0]
+        label = _line_text(name_line)
+        norm_label = _normalize_label(label)
+        if not any((t.startswith('wall') or t in ('wail', 'wal1') for t in norm_label.split())):
+            continue
+        pt = (int(cx + (cw * 0.35)), int(cy + (ch * 0.5)))
+        if fallback is None:
+            fallback = pt
+        name_bottom = max(w.top + w.height for w in name_line)
+        price_rx, price_ry = int(cx + (cw * 0.55)), max(cy, name_bottom - 2)
+        price_rw, price_rh = int(cw * 0.39), max(1, (cy + ch - 4) - price_ry)
+        if _card_red_fraction(frame[price_ry:(price_ry + price_rh), price_rx:(price_rx + price_rw)]) < _RED_COST_FRACTION:
+            is_batch = bool(re.search(r'(?:^|\s)[x×]\s*\d+', norm_label))
+            if is_batch:
+                return pt
+            if first_single is None:
+                first_single = pt
+    return first_single or fallback
 
 def is_town_hall_row(row):
     """Fuzzy on purpose — this exclusion is what keeps the maxer off the Town Hall,

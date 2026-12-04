@@ -78,6 +78,38 @@ try:
     class VisionService:
         """Handles image recognition and processing."""
         _tesseract_missing_logged: bool = False
+        _template_raw_cache: Dict[str, np.ndarray] = {}
+        _template_scaled_cache: Dict[Tuple[str, int, int], np.ndarray] = {}
+
+        @staticmethod
+        def _load_template_for_screen(template_name, screen_img=None, *, scale_template=True):
+            template_path = str(get_template_path(template_name))
+            raw = VisionService._template_raw_cache.get(template_path)
+            if raw is None:
+                raw = cv2.imread(template_path)
+                if raw is None:
+                    logger.error(f"Template not found: {template_path}")
+                    return None
+                if len(VisionService._template_raw_cache) > 512:
+                    VisionService._template_raw_cache.clear()
+                VisionService._template_raw_cache[template_path] = raw
+            if not scale_template or screen_img is None:
+                return raw
+            sx, sy = VisionService._template_scale_xy(screen_img)
+            if abs(sx - 1) < 0.001 and abs(sy - 1) < 0.001:
+                return raw
+            t_h, t_w = raw.shape[:2]
+            new_w = max(1, int(round(t_w * sx)))
+            new_h = max(1, int(round(t_h * sy)))
+            cache_key = (template_path, new_w, new_h)
+            scaled = VisionService._template_scaled_cache.get(cache_key)
+            if scaled is None:
+                interp = cv2.INTER_AREA if min(sx, sy) < 1 else cv2.INTER_CUBIC
+                scaled = cv2.resize(raw, (new_w, new_h), interpolation=interp)
+                if len(VisionService._template_scaled_cache) > 512:
+                    VisionService._template_scaled_cache.clear()
+                VisionService._template_scaled_cache[cache_key] = scaled
+            return scaled
         @staticmethod
         def _log_tesseract_missing():
             """Log the Tesseract-not-found error once (subsequent OCR calls stay silent)."""
@@ -141,13 +173,9 @@ try:
     Returns (center_x, center_y) or (None, None).
     """
             try:
-                template_path = str(get_template_path(template_name))
-                template = cv2.imread(template_path)
+                template = VisionService._load_template_for_screen(template_name, screen_img, scale_template=scale_template)
                 if template is None:
-                    logger.error(f"Template not found: {template_path}")
                     return (None, None)
-                if scale_template:
-                    template = VisionService._resize_template_for_screen(template, screen_img)
                 if region:
                     x, y, w, h = region
                     h_screen, w_screen = screen_img.shape[:2]
@@ -182,12 +210,9 @@ try:
     Returns (None, None, confidence) if not found above threshold.
     """
             try:
-                template_path = str(get_template_path(template_name))
-                template = cv2.imread(template_path)
+                template = VisionService._load_template_for_screen(template_name, screen_img, scale_template=True)
                 if template is None:
-                    logger.error(f"Template not found: {template_path}")
                     return (None, None, 0)
-                template = VisionService._resize_template_for_screen(template, screen_img)
                 if region:
                     x, y, w, h = region
                     h_screen, w_screen = screen_img.shape[:2]
@@ -495,12 +520,9 @@ try:
     ``left`` … ``t_h`` are ``None`` when below ``threshold`` or on error (``score`` still set when matching ran).
     """
             try:
-                template_path = str(get_template_path(template_name))
-                template = cv2.imread(template_path)
+                template = VisionService._load_template_for_screen(template_name, screen_img, scale_template=True)
                 if template is None:
-                    logger.error(f"Template not found: {template_path}")
                     return (None, None, None, None, 0)
-                template = VisionService._resize_template_for_screen(template, screen_img)
                 if region:
                     x, y, w, h = region
                     h_screen, w_screen = screen_img.shape[:2]
@@ -531,12 +553,9 @@ try:
         def _find_template_matches(screen_img, template_name, threshold, region=None, *, max_matches=2, suppress_pad_frac=0.5):
             """Up to ``max_matches`` non-overlapping ``matchTemplate`` hits: ``(left, top, t_w, t_h, score)``."""
             try:
-                template_path = str(get_template_path(template_name))
-                template = cv2.imread(template_path)
+                template = VisionService._load_template_for_screen(template_name, screen_img, scale_template=True)
                 if template is None:
-                    logger.error(f"Template not found: {template_path}")
                     return []
-                template = VisionService._resize_template_for_screen(template, screen_img)
                 if region:
                     x, y, w, h = region
                     h_screen, w_screen = screen_img.shape[:2]
@@ -621,9 +640,47 @@ try:
     
             if len(matches) == 1:
                 left, top, tw, th, conf = matches[0]
-                half = max(1, (tw // 2))
-                gold = for_rect(left, top, half, th, conf)
-                elixir = for_rect((left + half), top, (tw - half), th, conf)
+                if tw >= int((frame_w * 0.052)):
+                    half = max(1, (tw // 2))
+                    gold = for_rect(left, top, half, th, conf)
+                    elixir = for_rect((left + half), top, (tw - half), th, conf)
+                else:
+                    stride = max((tw + 6), int(round((frame_w * 0.0745))))
+                    pad_x = max(8, (tw // 2))
+                    pad_y = max(6, (th // 2))
+                    sub_y = max(0, (top - pad_y))
+                    sub_h = min((frame_h - sub_y), (th + (2 * pad_y)))
+                    side_thresh = max(0.45, (float(match_threshold) - 0.2))
+                    companion = None
+                    for target_x in ((left - stride), (left + stride)):
+                        sx0 = max(0, (target_x - pad_x))
+                        sx1 = min(frame_w, ((target_x + tw) + pad_x))
+                        if (sx1 - sx0) >= tw and sub_h >= th:
+                            cand = VisionService._find_template_matches(screen_img, 'multiupgrade.png', side_thresh, (sx0, sub_y, (sx1 - sx0), sub_h), max_matches=1)
+                            if cand:
+                                companion = cand[0]
+                                break
+                    if companion is not None:
+                        paired = sorted([matches[0], companion], key=(lambda m: m[0]))
+                        gold = for_rect(*paired[0])
+                        elixir = for_rect(*paired[1])
+                    else:
+                        cx = (left + (tw // 2))
+                        cy = (top + (th // 2))
+                        iy0 = max(0, (cy - int((frame_h * 0.048))))
+                        iy1 = max((iy0 + 1), (cy - int((frame_h * 0.015))))
+                        ix0 = min(frame_w, (left + int((tw * 0.7))))
+                        ix1 = min(frame_w, (left + int((tw * 1.4))))
+                        icon_patch = screen_img[iy0:iy1, ix0:ix1] if (ix1 > ix0 and iy1 > iy0) else None
+                        is_elixir = icon_patch is not None and VisionService.pink_fraction(icon_patch) > (VisionService.yellow_fraction(icon_patch) + 0.015)
+                        if is_elixir:
+                            elixir = for_rect(left, top, tw, th, conf)
+                            gold_left = max(0, (left - stride))
+                            gold = for_rect(gold_left, top, tw, th, (conf * 0.9))
+                        else:
+                            gold = for_rect(left, top, tw, th, conf)
+                            elix_left = min(max(0, (frame_w - tw)), (left + stride))
+                            elixir = for_rect(elix_left, top, tw, th, (conf * 0.9))
             else:
                 matches = sorted(matches, key=(lambda m: m[0]))
                 gold = for_rect(*matches[0])
@@ -1048,12 +1105,10 @@ try:
                 if psm10_glyph_confidence and parsed_chars:
                     glyph_confs_for_vis = []
                     rebuilt = []
-                    for ch, l, t, r, b in zip(parsed_chars, chars):
-                        ob = None
+                    for (ch, l, t, r, b), ob in zip(parsed_chars, chars):
                         gc = VisionService._tesseract_single_glyph_confidence_psm10(mono, l, t, r, b, expected_char=ch)
                         glyph_confs_for_vis.append(gc)
                         rebuilt.append(OcrWordBox(ob.left, ob.top, ob.width, ob.height, ob.text, gc))
-                        continue
                     chars = rebuilt
                 VisionService.save_chars_ocr_debug_outputs(mono, (raw or ''), parsed_chars, box_path=ocr_debug_box_path, boxes_png_path=ocr_debug_boxes_png_path, glyph_confidences=glyph_confs_for_vis)
                 return chars
@@ -1127,8 +1182,11 @@ try:
                     raw = (data['text'][i] or '').strip()
                     if not raw:
                         continue
-                    conf = int(data['conf'][i])
-                    if qnorm is not None or not VisionService._ocr_query_matches(raw, qnorm, case_sensitive=case_sensitive, match_alnum_only=match_alnum_only, fuzzy_min_ratio=fuzzy_min_ratio):
+                    try:
+                        conf = int(float(data['conf'][i]))
+                    except (ValueError, TypeError):
+                        conf = -1
+                    if qnorm is not None and not VisionService._ocr_query_matches(raw, qnorm, case_sensitive=case_sensitive, match_alnum_only=match_alnum_only, fuzzy_min_ratio=fuzzy_min_ratio):
                         continue
                     inv = 1 / coord_scale
                     left = (int(round((float(data['left'][i]) * inv))) + offset_x)
@@ -1139,12 +1197,7 @@ try:
                 return words
             except pytesseract.TesseractNotFoundError:
                 VisionService._log_tesseract_missing()
-                try:
-                    pass
-                except (ValueError, TypeError):
-                    []
-                    conf = -1
-                return None
+                return []
 
         _TESSERACT_NUMBERS_HUD = '--psm 6 -c tessedit_char_whitelist=0123456789l'
         _TESSERACT_LETTERS_SPARSE = '--psm 11 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
@@ -1401,7 +1454,7 @@ try:
             """Read white HUD digits while excluding the colored translucent bars."""
             height, width = frame.shape[:2]
             groups = []
-            aliases = str.maketrans({'B': '8', 'S': '5', 'O': '0', 'I': '1', 'l': '1'})
+            aliases = str.maketrans({'B': '8', 'S': '5', '$': '5', 'O': '0', 'I': '1', 'l': '1'})
             for index in range(3):
                 left = (width - round((height * 0.25)))
                 right = (width - round((height * 0.0625)))
@@ -1412,6 +1465,8 @@ try:
                     if allow_partial:
                         continue
                     return []
+                from app.services.clash_digits import read_price_digits
+                glyphs = read_price_digits(crop)
                 votes = []
                 confidences = []
                 for floor, upscale in ((210, 4), (180, 4), (150, 4), (210, 6), (180, 6), (150, 6)):
@@ -1425,7 +1480,7 @@ try:
                     tokens = [t for t in tokens if t]
                     if not tokens:
                         continue
-                    if any(((not re.fullmatch('[0-9BSOIl]+', token)) for token in tokens)):
+                    if any(((not re.fullmatch('[0-9BSOIl$]+', token)) for token in tokens)):
                         continue
                     if any((((not math.isfinite(float(word.confidence))) or word.confidence < 40) for word in words)):
                         continue
@@ -1441,14 +1496,16 @@ try:
                         continue
                     votes.append(value)
                     confidences.append(min((w.confidence for w in words)))
+                    if glyphs is not None and glyphs.score >= 0.87 and votes.count(glyphs.value) >= 2:
+                        break
+                    if votes.count(value) >= 3 and (votes.count(value) * 2) > len(votes) and (glyphs is None or glyphs.value == value):
+                        break
                 if not votes:
                     if allow_partial:
                         continue
                     return []
                 value = max(set(votes), key=votes.count)
                 strong_vote = (votes.count(value) >= 3 and (votes.count(value) * 2) > len(votes))
-                from app.services.clash_digits import read_price_digits
-                glyphs = read_price_digits(crop)
                 shape_supported = (glyphs is not None and glyphs.score >= 0.87 and votes.count(glyphs.value) >= 2)
                 if shape_supported and strong_vote and glyphs.value != value:
                     if allow_partial:
@@ -1481,7 +1538,7 @@ try:
             cfg = Config()
             cfg.set_target_size_from_frame(screen_img)
             h_s, w_s = screen_img.shape[:2]
-            build = VisionService.find_template(screen_img, 'build.png', region=((w_s // 2), (h_s // 2), (w_s - (w_s // 2)), (h_s - (h_s // 2))))
+            build = VisionService.find_template(screen_img, 'build.png', threshold=0.68, region=((w_s // 2), (h_s // 2), (w_s - (w_s // 2)), (h_s - (h_s // 2))))
             if build[0] is not None:
                 return VisionService._new_hud_numbers(screen_img)
             roi = VisionService.numbers_hud_roi_top_right(w_s, h_s)
