@@ -51,6 +51,7 @@ _WALL_MENU_BOTTOM_DIFF = 4.0
 _WALL_MENU_OPEN_SECONDS = 0.25
 _WALL_MENU_WHEEL_CLICKS = 2
 _WALL_ROW_STABLE_TOL = 30
+_VILLAGE_ZOOM_OUT_CLICKS = 20
 _AUTO_UPGRADE_SCAN_INTERVAL_SECONDS = 600
 _IDLE_RECHECK_SECONDS = 300
 _CLAN_UNCALIBRATED_BACKOFF_SECONDS = 3600
@@ -468,7 +469,16 @@ class Bot:
         logger.info('Wall upgrades: gold=%s elixir=%s below threshold %s — skipping the pass%s', gold, elixir, threshold, ' (full-storage icon ignored)' if icons_full else '')
         return False
 
-    def _deselect_wall_ui(self):
+    def _zoom_out_village(self, clicks=_VILLAGE_ZOOM_OUT_CLICKS):
+        """Zoom the village camera back out after selecting/upgrading a wall or building."""
+        stop_ev = getattr(self, 'stop_event', None)
+        if stop_ev is not None and stop_ev.is_set():
+            return None
+        pt = self._scroll_point()
+        self.input.scroll(*pt, clicks)
+        logger.debug('Zoomed out village (%d wheel step(s)) at %s', clicks, pt)
+
+    def _deselect_wall_ui(self, *, zoom_out=False):
         """Tap empty ground to close the wall selection bar / open Build panel. The wall
     bar has no X button — while it is open, the first tap deselects the wall and a
     second tap closes any panel behind it so Attack is visible again."""
@@ -480,6 +490,8 @@ class Bot:
             self._update_config_size(frame)
             if self.vision.find_template(frame, 'attack.png', threshold=0.70, region=VisionService.bottom_half_region(frame))[0] is None:
                 self.input.click(*empty, pause=0.25)
+        if zoom_out:
+            self._zoom_out_village()
 
     def _maybe_upgrade_walls(self, upgrade_walls):
         """Upgrade walls on home when enabled and loot is high enough (threshold or full storages)."""
@@ -492,7 +504,6 @@ class Bot:
         for _ in range(2):
             self._check_stop()
             self._upgrade_walls()
-            self._deselect_wall_ui()
 
     def _maybe_auto_research(self, force=False):
         mode = getattr(self, '_auto_upgrade_mode', MODE_OFF)
@@ -791,15 +802,14 @@ class Bot:
 
     def _upgrade_walls_pick_resource_and_okay(self):
         """Settled frame → click an affordable resource slot → Okay. If neither resource can
-    pay, close the popup instead (never confirm a red cost)."""
+    pay, return False so the caller dismisses without confirming (never confirm a red cost)."""
         frame, settled = self._wall_batch_state()
         if frame is None:
-            return None
+            return False
         if settled is None:
             logger.info('Wall upgrade: batch popup gone before the confirm — nothing bought this pass')
             _dump_debug_frame(frame, 'wallfail')
-            self._deselect_wall_ui()
-            return None
+            return False
         self._update_config_size(frame)
         pair = VisionService.upgrade_cost_redness_by_resource_icons(frame, match_threshold=0.78)
         if not pair.gold.cost_roi_xywh or not pair.elixir.cost_roi_xywh or min(pair.gold.match_confidence, pair.elixir.match_confidence) < 0.72:
@@ -808,10 +818,10 @@ class Bot:
             if pair.gold.cost_roi_xywh or pair.elixir.cost_roi_xywh:
                 break
             if self.stop_event.wait(0.35):
-                return None
+                return False
             frame = self.window.screenshot()
             if frame is None:
-                return None
+                return False
             self._update_config_size(frame)
             pair = VisionService.upgrade_cost_redness_by_resource_icons(frame, match_threshold=0.78)
             if not pair.gold.cost_roi_xywh or not pair.elixir.cost_roi_xywh or min(pair.gold.match_confidence, pair.elixir.match_confidence) < 0.72:
@@ -827,7 +837,7 @@ class Bot:
             picked = True
         frame = self.window.screenshot()
         if frame is None:
-            return None
+            return False
         self._update_config_size(frame)
         if not picked:
             logger.info('Wall upgrade: no affordable resource slot (gold %.2f, elixir %.2f) — dismissing without confirming', pair.gold.redness, pair.elixir.redness)
@@ -843,8 +853,7 @@ class Bot:
                     logger.info('Wall upgrade: confirm-time frame saved to %s', path)
                 except Exception:
                     logger.debug('Wall upgrade: debug frame dump failed', exc_info=True)
-            self._deselect_wall_ui()
-            return None
+            return False
         fh_c, fw_c = frame.shape[:2]
         confirm_roi = (fw_c // 4, fh_c // 4, fw_c // 2, fh_c // 2)
         ox, oy = self._wait_for_image('okay.png', timeout=2.5, error=False, region=confirm_roi, threshold=0.65)
@@ -855,7 +864,8 @@ class Bot:
         if ox:
             self.input.click(ox, oy, pause=0.3, rand=False)
             logger.info('Wall upgrade batch confirmed')
-            return None
+            return True
+        return False
 
     def _wall_batch_state(self, polls=_WALL_POPUP_SETTLE_POLLS):
         """Fresh frame plus its cost-button reading, once the batch popup is readable.
@@ -1155,87 +1165,39 @@ class Bot:
                 break
         return True
 
-    def _upgrade_walls(self):
-        """Open builder menu, scroll to Wall, click Upgrade More → batch or single wall confirm."""
-        if getattr(self, '_advisor', None) is None:
-            self._advisor = UpgradeAdvisor(self.window, self.input, self.vision, self.config, self.stop_event)
-        if not self._advisor._open_builder_popup():
-            logger.info('Wall upgrade: builder list / Buildings & Heroes panel unavailable — skipping this pass')
-            return None
-        if self.stop_event.wait(_WALL_MENU_OPEN_SECONDS):
-            return None
-        wall_pt = None
-        candidate = None
-        scrolls = 0
-        signature = None
-        stalls = 0
-        for _ in range((_WALL_MENU_SCROLL_STEPS * 2)):
-            self._check_stop()
-            frame, found = self._find_wall_row_once()
-            if found:
-                if scrolls == 0 or (candidate and abs((found[1] - candidate[1])) <= self.config.scale_scalar(_WALL_ROW_STABLE_TOL)):
-                    wall_pt = found
-                    if scrolls:
-                        logger.info('Wall upgrade: Wall row found after %d scroll nudge(s)', scrolls)
-                    break
-                candidate = found
-                if self.stop_event.wait(0.15):
-                    return None
-            else:
-                candidate = None
-                new_signature = self._wall_menu_signature(frame)
-                if signature is not None and new_signature is not None and float(np.mean(np.abs(new_signature - signature))) < _WALL_MENU_BOTTOM_DIFF:
-                    stalls += 1
-                    if stalls >= 2:
-                        logger.info('Wall upgrade: reached the end of the builder list after %d nudge(s) with no Wall row', scrolls)
-                        break
-                else:
-                    stalls = 0
-                signature = new_signature
-                scrolls += 1
-                if scrolls >= _WALL_MENU_SCROLL_STEPS:
-                    break
-                self.input.scroll(*self._wall_menu_scroll_point(), _WALL_MENU_WHEEL_CLICKS, fast=True)
-                if not self.stop_event.wait(0.3):
-                    continue
-                return None
-        if not wall_pt:
-            logger.info('Wall upgrade: no Wall row in the builder list — skipping this pass')
-            self._deselect_wall_ui()
-            return None
-        self.input.click(*wall_pt, pause=0.45, rand=False)
+    def _upgrade_walls_after_wall_click(self):
+        """Process wall selection after clicking a Wall row; return True when an upgrade was confirmed."""
         umx, umy = (None, None)
         bar_frame = None
         for _attempt in range(6):
             self._check_stop()
             bar_frame = self.window.screenshot()
             if bar_frame is None:
-                return None
+                return False
             self._update_config_size(bar_frame)
             umx, umy = self._find_upgrade_more_button(bar_frame)
             if umx:
                 break
             if not self.stop_event.wait(0.3):
                 continue
-            return None
+            return False
         if not umx:
             if bar_frame is not None and self._upgrade_single_wall_from_bar(bar_frame):
-                return None
+                return True
             logger.info('Wall upgrade: Upgrade More not visible after Wall row click — dismissing and skipping this pass')
             if bar_frame is not None:
                 _dump_debug_frame(bar_frame, 'wallrow')
                 self._dismiss_okay_or_exit_on_frame(bar_frame)
-            return None
+            return False
         self.input.click(umx, umy, pause=0.4, rand=False)
         if not self._wait_for_wall_batch_popup(polls=5):
             cur = self.window.screenshot()
             if cur is not None and self._upgrade_single_wall_from_bar(cur):
-                return None
+                return True
             logger.info('Wall upgrade: the batch popup never opened after Upgrade More — dismissing')
-            self._deselect_wall_ui()
-            return None
+            return False
         if self.stop_event.wait(_WALL_POPUP_ANIMATION_SECONDS):
-            return None
+            return False
         added = 0
         for _ in range(_WALL_BATCH_MAX_ADDS):
             self._check_stop()
@@ -1256,15 +1218,70 @@ class Bot:
         if pair is None:
             logger.info('Wall upgrade: batch popup unreadable before confirming — dismissing')
             _dump_debug_frame(frame, 'wallbatch')
-            self._deselect_wall_ui()
-            return None
+            return False
         mid_roi = self._wall_button_strip_roi(frame, pair)
         if added and pair.gold.redness >= 0.2 and pair.elixir.redness >= 0.2:
             frame, pair = self._remove_one_wall(frame, pair, mid_roi, 'unaffordable on both resources')
         elif added > 1 and pair.elixir.redness >= 0.2 and pair.gold.redness < 0.2 and pair.gold.cost_roi_xywh:
             frame, pair = self._remove_one_wall(frame, pair, mid_roi, 'gold is the payer — keeping the attack entry fee')
         logger.info('Wall upgrade: %d wall(s) added to batch', added)
-        self._upgrade_walls_pick_resource_and_okay()
+        return bool(self._upgrade_walls_pick_resource_and_okay())
+
+    def _upgrade_walls(self):
+        """Open builder menu, scroll to Wall, upgrade batch or single wall, deselect, and zoom out."""
+        if getattr(self, '_advisor', None) is None:
+            self._advisor = UpgradeAdvisor(self.window, self.input, self.vision, self.config, self.stop_event)
+        if not self._advisor._open_builder_popup():
+            logger.info('Wall upgrade: builder list / Buildings & Heroes panel unavailable — skipping this pass')
+            if not self.stop_event.is_set():
+                self._deselect_wall_ui()
+            return False
+        if self.stop_event.wait(_WALL_MENU_OPEN_SECONDS):
+            return False
+        wall_pt = None
+        candidate = None
+        scrolls = 0
+        signature = None
+        stalls = 0
+        for _ in range((_WALL_MENU_SCROLL_STEPS * 2)):
+            self._check_stop()
+            frame, found = self._find_wall_row_once()
+            if found:
+                if scrolls == 0 or (candidate and abs((found[1] - candidate[1])) <= self.config.scale_scalar(_WALL_ROW_STABLE_TOL)):
+                    wall_pt = found
+                    if scrolls:
+                        logger.info('Wall upgrade: Wall row found after %d scroll nudge(s)', scrolls)
+                    break
+                candidate = found
+                if self.stop_event.wait(0.15):
+                    return False
+            else:
+                candidate = None
+                new_signature = self._wall_menu_signature(frame)
+                if signature is not None and new_signature is not None and float(np.mean(np.abs(new_signature - signature))) < _WALL_MENU_BOTTOM_DIFF:
+                    stalls += 1
+                    if stalls >= 2:
+                        logger.info('Wall upgrade: reached the end of the builder list after %d nudge(s) with no Wall row', scrolls)
+                        break
+                else:
+                    stalls = 0
+                signature = new_signature
+                scrolls += 1
+                if scrolls >= _WALL_MENU_SCROLL_STEPS:
+                    break
+                self.input.scroll(*self._wall_menu_scroll_point(), _WALL_MENU_WHEEL_CLICKS, fast=True)
+                if not self.stop_event.wait(0.3):
+                    continue
+                return False
+        if not wall_pt:
+            logger.info('Wall upgrade: no Wall row in the builder list — skipping this pass')
+            self._deselect_wall_ui()
+            return False
+        self.input.click(*wall_pt, pause=0.45, rand=False)
+        upgraded = self._upgrade_walls_after_wall_click()
+        if not self.stop_event.is_set():
+            self._deselect_wall_ui(zoom_out=True)
+        return upgraded
 
     def _dismiss_okay_or_exit_on_frame(self, frame):
         """If ``okay.png``, ``exit.png``, or a known dialog-specific control is visible,

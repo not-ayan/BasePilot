@@ -534,6 +534,87 @@ class CustomFeaturesTests(unittest.TestCase):
         self.assertLessEqual(s1_tpl[0], 463)
         self.assertGreaterEqual(s1_tpl[0] + s1_tpl[2], 463)
 
+    def test_upgrade_walls_zooms_out_after_wall_upgrade(self):
+        from unittest.mock import MagicMock, patch
+        from app.core.bot import Bot, _VILLAGE_ZOOM_OUT_CLICKS
+
+        bot = Bot.__new__(Bot)
+        bot.input = MagicMock()
+        bot.window = MagicMock()
+        bot.vision = MagicMock()
+        bot.stop_event = MagicMock()
+        bot.stop_event.is_set.return_value = False
+        bot.stop_event.wait.return_value = False
+        bot.config = MagicMock()
+        bot.config.aspect_key = '16_9'
+        bot.config.get_point.return_value = (1350, 1410)
+        bot.config.scale_point.return_value = (700, 700)
+        bot.config.scale_scalar.return_value = 30
+        bot._advisor = MagicMock()
+        bot._advisor._open_builder_popup.return_value = True
+
+        frame = np.zeros((996, 1771, 3), dtype=np.uint8)
+        bot.window.screenshot.return_value = frame
+        bot.vision.find_template.return_value = (100, 800)  # attack.png visible after deselect
+
+        with (
+            patch.object(bot, '_find_wall_row_once', return_value=(frame, (1500, 620))),
+            patch.object(bot, '_upgrade_walls_after_wall_click', return_value=True),
+            patch.object(bot, '_dismiss_open_popup'),
+            patch.object(bot, '_update_config_size'),
+        ):
+            self.assertTrue(bot._upgrade_walls())
+
+        bot.input.scroll.assert_called_once_with(700, 700, _VILLAGE_ZOOM_OUT_CLICKS)
+
+    def test_upgrade_walls_skips_zoom_out_when_no_wall_row_found(self):
+        from unittest.mock import MagicMock, patch
+        from app.core.bot import Bot
+
+        bot = Bot.__new__(Bot)
+        bot.input = MagicMock()
+        bot.window = MagicMock()
+        bot.vision = MagicMock()
+        bot.stop_event = MagicMock()
+        bot.stop_event.is_set.return_value = False
+        bot.stop_event.wait.return_value = False
+        bot.config = MagicMock()
+        bot.config.get_point.return_value = (1350, 1410)
+        bot.config.scale_point.return_value = (700, 700)
+        bot._advisor = MagicMock()
+        bot._advisor._open_builder_popup.return_value = True
+
+        frame = np.zeros((996, 1771, 3), dtype=np.uint8)
+        sig = np.zeros((64, 64), dtype=np.float32)
+        bot.window.screenshot.return_value = frame
+        bot.vision.find_template.return_value = (100, 800)
+
+        with (
+            patch.object(bot, '_find_wall_row_once', return_value=(frame, None)),
+            patch.object(bot, '_wall_menu_signature', return_value=sig),
+            patch.object(bot, '_wall_menu_scroll_point', return_value=(1305, 605)),
+            patch.object(bot, '_dismiss_open_popup'),
+            patch.object(bot, '_update_config_size'),
+        ):
+            self.assertFalse(bot._upgrade_walls())
+
+        # Only menu-list scrolling happened; no village zoom-out scroll at (700, 700).
+        zoom_calls = [c for c in bot.input.scroll.call_args_list if c.args[:2] == (700, 700)]
+        self.assertEqual(zoom_calls, [])
+
+    def test_zoom_out_village_respects_stop_event(self):
+        from unittest.mock import MagicMock
+        from app.core.bot import Bot
+
+        bot = Bot.__new__(Bot)
+        bot.input = MagicMock()
+        bot.config = MagicMock()
+        bot.stop_event = MagicMock()
+        bot.stop_event.is_set.return_value = True
+
+        bot._zoom_out_village()
+        bot.input.scroll.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()
