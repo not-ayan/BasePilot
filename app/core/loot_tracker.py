@@ -54,6 +54,8 @@ def _read_amount(crop, limit, vision):
         else:
             continue
         votes.append(value)
+        if len(votes) == 2 and votes[0] == votes[1]:
+            return value
     if not votes:
         return None
     value = max(set(votes), key=votes.count)

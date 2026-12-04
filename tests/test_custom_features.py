@@ -615,6 +615,129 @@ class CustomFeaturesTests(unittest.TestCase):
         bot._zoom_out_village()
         bot.input.scroll.assert_not_called()
 
+    def test_return_home_skips_okay_wait_when_returnhome_already_visible(self):
+        from unittest.mock import MagicMock, patch
+        from app.core.bot import Bot
+
+        bot = Bot.__new__(Bot)
+        bot.input = MagicMock()
+        bot.window = MagicMock()
+        bot.vision = MagicMock()
+        bot.stop_event = MagicMock()
+        bot.stop_event.is_set.return_value = False
+        bot.stop_event.wait.return_value = False
+        bot.config = MagicMock()
+        bot.config.aspect_key = '16_9'
+        bot._battle_rewards = MagicMock()
+        bot._battle_rewards.handle.return_value = False
+        bot._loot_ledger = None
+
+        frame = np.zeros((996, 1771, 3), dtype=np.uint8)
+        bot.window.screenshot.return_value = frame
+        # returnhome.png is immediately on screen on frame 0; okay.png never appears.
+        bot.vision.find_template.side_effect = lambda f, tpl, **kw: (885, 860) if tpl == 'returnhome.png' else (None, None)
+
+        with (
+            patch.object(bot, '_update_config_size'),
+            patch.object(bot, '_detect_village_type', return_value='home'),
+            patch.object(bot, '_wait_for_image') as mock_wait_img,
+        ):
+            saw_okay = bot._return_home()
+
+        mock_wait_img.assert_not_called()
+        self.assertFalse(saw_okay)
+        bot.input.click.assert_called_once_with(885, 860, pause=0.1)
+
+    def test_return_home_clicks_okay_then_returnhome(self):
+        from unittest.mock import MagicMock, patch
+        from app.core.bot import Bot
+
+        bot = Bot.__new__(Bot)
+        bot.input = MagicMock()
+        bot.window = MagicMock()
+        bot.vision = MagicMock()
+        bot.stop_event = MagicMock()
+        bot.stop_event.is_set.return_value = False
+        bot.stop_event.wait.return_value = False
+        bot.config = MagicMock()
+        bot.config.aspect_key = '16_9'
+        bot._battle_rewards = MagicMock()
+        bot._battle_rewards.handle.return_value = False
+        bot._loot_ledger = None
+
+        frame = np.zeros((996, 1771, 3), dtype=np.uint8)
+        bot.window.screenshot.return_value = frame
+        # Frame 1: okay.png visible; Frame 2: returnhome.png visible.
+        calls = {'n': 0}
+
+        def _fake_tpl(f, tpl, **kw):
+            if tpl == 'returnhome.png':
+                calls['n'] += 1
+                return (885, 860) if calls['n'] >= 2 else (None, None)
+            if tpl == 'okay.png':
+                return (1050, 620) if calls['n'] == 1 else (None, None)
+            return (None, None)
+
+        bot.vision.find_template.side_effect = _fake_tpl
+        with (
+            patch.object(bot, '_update_config_size'),
+            patch.object(bot, '_detect_village_type', return_value='home'),
+        ):
+            saw_okay = bot._return_home()
+
+        self.assertTrue(saw_okay)
+        self.assertEqual([c.args[:2] for c in bot.input.click.call_args_list], [(1050, 620), (885, 860)])
+
+    def test_record_raid_result_stops_early_when_partial_loot_stabilizes_or_unreadable(self):
+        from unittest.mock import MagicMock, patch
+        from app.core.bot import Bot
+        from app.core.loot_tracker import LootLedger
+
+        bot = Bot.__new__(Bot)
+        bot.window = MagicMock()
+        bot.vision = MagicMock()
+        bot.stop_event = MagicMock()
+        bot.stop_event.is_set.return_value = False
+        bot.stop_event.wait.return_value = False
+        frame = np.zeros((996, 1771, 3), dtype=np.uint8)
+        bot.window.screenshot.return_value = frame
+
+        # Case 1: DE missing (None) and no bonus panel — should stop after 2 frames, not 7.
+        bot._loot_ledger = LootLedger()
+        bot._loot_ledger.begin()
+        with (
+            patch.object(bot, '_emit_loot_update'),
+            patch('app.core.bot.read_raid_result', return_value=(500000, 400000, None)) as mock_loot,
+            patch('app.core.bot.read_raid_bonus', return_value=None) as mock_bonus,
+        ):
+            bot._record_raid_result(frame)
+        self.assertEqual(mock_loot.call_count, 2)
+        self.assertEqual(mock_bonus.call_count, 2)
+        self.assertEqual(bot._loot_ledger.totals, [500000, 400000, 0])
+
+        # Case 2: Unreadable summary ('You got' missing) — should stop after 2 frames, not 7.
+        bot._loot_ledger = LootLedger()
+        bot._loot_ledger.begin()
+        with (
+            patch.object(bot, '_emit_loot_update'),
+            patch('app.core.bot.read_raid_result', return_value=None) as mock_loot_none,
+            patch('app.core.bot.read_raid_bonus', return_value=None),
+        ):
+            bot._record_raid_result(frame)
+        self.assertEqual(mock_loot_none.call_count, 2)
+
+    def test_read_amount_stops_early_on_two_agreeing_ocr_passes(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        from app.core.loot_tracker import _read_amount
+
+        crop = np.zeros((40, 120, 3), dtype=np.uint8)
+        vision = MagicMock()
+        word = SimpleNamespace(text='709127', left=5, confidence=95.0)
+        vision.find_words_ocr.return_value = [word]
+        self.assertEqual(_read_amount(crop, 50000000, vision), 709127)
+        self.assertEqual(vision.find_words_ocr.call_count, 2)
+
 
 if __name__ == '__main__':
     unittest.main()

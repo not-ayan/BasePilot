@@ -227,12 +227,12 @@ class Bot:
         amounts = bonus = UNKNOWN
         frame = first_frame
         interrupted = False
-        for attempt in range(7):
+        for attempt in range(4):
             if self.stop_event.is_set():
                 interrupted = True
                 break
             if attempt:
-                if self.stop_event.wait(0.3):
+                if self.stop_event.wait(0.2):
                     interrupted = True
                     break
                 frame = self.window.screenshot()
@@ -250,9 +250,17 @@ class Bot:
             bonus_reads.append(bonus_read)
             amounts = corroborate_results(reads)
             bonus = corroborate_results(bonus_reads)
-            if not all((value is not None for value in (amounts + bonus))):
-                continue
-            break
+            if len(reads) >= 2:
+                if reads[-1] is None and reads[-2] is None:
+                    break
+                if (
+                    reads[-1] is not None
+                    and reads[-1] == reads[-2]
+                    and bonus_reads[-1] == bonus_reads[-2]
+                    and all((v is None or a is not None) for v, a in zip(reads[-1], amounts))
+                    and all((v is None or b is not None) for v, b in zip(bonus_reads[-1] or UNKNOWN, bonus))
+                ):
+                    break
         reason = 'result read interrupted' if interrupted else 'battle result'
         if ledger.finish(amounts, bonus=bonus, reason=reason):
             self._emit_loot_update()
@@ -1995,11 +2003,14 @@ class Bot:
                     frame = self.window.screenshot()
                     if frame is not None:
                         ox, oy = self.vision.find_template(frame, 'okay.png')
-                        if ox:
+                        if ox or self._find_return_home_or_chest_claim(frame)[0] is not None:
                             logger.info('Battle naturally finished during post-1-star delay.')
                             return None
                 frame = self.window.screenshot()
                 if frame is not None:
+                    if self.vision.find_template(frame, 'okay.png')[0] is not None or self._find_return_home_or_chest_claim(frame)[0] is not None:
+                        logger.info('Battle naturally finished right before End Battle click.')
+                        return None
                     nbx, nby = self.vision.find_template(frame, 'endbattle.png')
                     if nbx:
                         bx, by = nbx, nby
@@ -2010,67 +2021,92 @@ class Bot:
             self.input.click(sx, sy, pause=0.1)
             return None
 
+    def _find_return_home_or_chest_claim(self, frame, *, allow_ocr=False):
+        """Return ``('return' | 'chest', x, y)`` on ``frame``, or ``(None, None, None)``."""
+        if frame is None or not getattr(frame, 'size', 0):
+            return (None, None, None)
+        bot_roi = VisionService.bottom_half_region(frame)
+        aspect_key = getattr(getattr(self, 'config', None), 'aspect_key', ASPECT_16_10)
+        returnhome_tpls = ('returnhome.png', 'returnhome2.png') if aspect_key == ASPECT_16_10 else ('returnhome.png',)
+        for tpl in returnhome_tpls:
+            rx, ry = self.vision.find_template(frame, tpl, threshold=0.72, region=bot_roi)
+            if rx:
+                return ('return', rx, ry)
+        cx, cy = self.vision.find_template(frame, 'chestclaim.png', threshold=0.75, region=bot_roi)
+        if cx:
+            return ('chest', cx, cy)
+        if allow_ocr:
+            # All returnhome variants share the same 'Return Home' text label.
+            rx, ry = find_navigation_fallback(frame, self.vision, 'returnhome.png')
+            if rx:
+                return ('return', rx, ry)
+        return (None, None, None)
+
     def _return_home(self):
-        """Dismiss Okay if present, then wait for ``returnhome.png`` (+ ``returnhome2.png`` on 16:10) or ``chestclaim.png`` (mutually exclusive)."""
-        ox, oy = self._wait_for_image('okay.png', timeout=5, error=False)
-        if ox:
-            self.input.click(ox, oy, pause=0.1)
-        kind, hx, hy = self._wait_for_return_home_or_chest_claim(timeout=10)
+        """Dismiss Okay if shown during transition, then click ``returnhome`` or ``chestclaim``."""
+        kind, hx, hy = self._wait_for_return_home_or_chest_claim(timeout=12)
+        saw_okay = bool(getattr(self, '_last_return_saw_okay', False))
         if kind == 'return' and hx:
             self.input.click(hx, hy, pause=0.1)
             t_start = time.time()
             while (time.time() - t_start) < 7.0:
                 if self.stop_event.wait(0.35):
-                    return ox is not None
+                    return saw_okay
                 t_frame = self.window.screenshot()
                 if t_frame is not None and (self._detect_village_type(t_frame) is not None or is_village_hud(t_frame, self.vision)):
                     break
-            return ox is not None
+            return saw_okay
         if kind == 'chest' and hx:
             logger.info('Post-battle UI: chestclaim.png (replacing return home); running chest flow')
             self.input.click(hx, hy, pause=0.2)
             if self.stop_event.wait(0.35):
-                return ox is not None
+                return saw_okay
             self._tap_empty_until_chest_continue()
-        return ox is not None
+        return saw_okay
 
-    def _wait_for_return_home_or_chest_claim(self, timeout=10):
+    def _wait_for_return_home_or_chest_claim(self, timeout=12):
         """
-    Poll one frame for ``returnhome.png`` (+ ``returnhome2.png`` on 16:10 only) then ``chestclaim.png`` (only one should match).
-    Returns (``"return"`` | ``"chest"``, x, y) or (None, None, None) on timeout.
+    Poll one frame for ``returnhome.png`` (+ ``returnhome2.png`` on 16:10 only), ``chestclaim.png``,
+    or an ``okay.png`` End Battle confirmation dialog. Checking both in one loop avoids waiting
+    5 s for ``okay.png`` when the battle already went straight to Return Home.
     """
+        self._last_return_saw_okay = False
         start = time.time()
-        next_ocr_time = start + 1.2
+        next_ocr_time = start + 0.6
+        last_okay_click = 0.0
         while (time.time() - start) < timeout:
             self._check_stop()
             frame = self.window.screenshot()
             if frame is None:
-                if self.stop_event.wait(0.3):
+                if self.stop_event.wait(0.2):
                     return (None, None, None)
                 continue
             self._update_config_size(frame)
             if self._battle_rewards.handle(frame):
                 continue
-            rx, ry = (None, None)
-            returnhome_tpls = ('returnhome.png', 'returnhome2.png') if self.config.aspect_key == ASPECT_16_10 else ('returnhome.png',)
-            for tpl in returnhome_tpls:
-                rx, ry = self.vision.find_template(frame, tpl, threshold=0.72)
-                if rx:
-                    break
-            if not rx and time.time() >= next_ocr_time:
-                next_ocr_time = time.time() + 1.5
-                for tpl in returnhome_tpls:
-                    rx, ry = find_navigation_fallback(frame, self.vision, tpl)
-                    if rx:
-                        break
-            if rx:
+            kind, rx, ry = self._find_return_home_or_chest_claim(frame, allow_ocr=False)
+            if kind is not None:
                 self._record_raid_result(frame)
-                return ('return', rx, ry)
-            cx, cy = self.vision.find_template(frame, 'chestclaim.png', threshold=0.75)
-            if cx:
-                self._record_raid_result(frame)
-                return ('chest', cx, cy)
-            if self.stop_event.wait(0.25):
+                return (kind, rx, ry)
+            now = time.time()
+            if (now - last_okay_click) >= 0.8:
+                okay_region = self._search_region_for_template(frame, 'okay.png', None, None, 200)
+                ox, oy = self.vision.find_template(frame, 'okay.png', region=okay_region)
+                if ox is not None:
+                    self._last_return_saw_okay = True
+                    self.input.click(ox, oy, pause=0.1)
+                    last_okay_click = time.time()
+                    next_ocr_time = max(next_ocr_time, last_okay_click + 0.8)
+                    if self.stop_event.wait(0.15):
+                        return (None, None, None)
+                    continue
+            if now >= next_ocr_time:
+                next_ocr_time = now + 1.5
+                kind, rx, ry = self._find_return_home_or_chest_claim(frame, allow_ocr=True)
+                if kind is not None:
+                    self._record_raid_result(frame)
+                    return (kind, rx, ry)
+            if self.stop_event.wait(0.2):
                 return (None, None, None)
         logger.warning('Timeout waiting for returnhome.png / returnhome2.png (16:10) or chestclaim.png')
         return (None, None, None)
