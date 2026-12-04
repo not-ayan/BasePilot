@@ -289,6 +289,12 @@ class RunPage(QWidget):
         card.card_layout.addWidget(self._ranked)
         self._upgrade_walls = ToggleSwitch('Upgrade walls', parent=card)
         card.card_layout.addWidget(self._upgrade_walls)
+        self._laptop_wall_mode = ToggleSwitch('Laptop wall mode', parent=card)
+        card.card_layout.addWidget(self._laptop_wall_mode)
+        laptop_wall_hint = QLabel('Use on smaller laptop screens where wall upgrade buttons wrap into 2 rows with Wall Ring.')
+        laptop_wall_hint.setWordWrap(True)
+        laptop_wall_hint.setStyleSheet(f"color: {TOKENS['text_muted']};")
+        card.card_layout.addWidget(laptop_wall_hint)
         self._auto_donate = ToggleSwitch('Auto donate', parent=card)
         card.card_layout.addWidget(self._auto_donate)
         self._auto_request = ToggleSwitch('Auto request troops', parent=card)
@@ -580,6 +586,7 @@ Do you want to continue?""", (QMessageBox.StandardButton.Yes | QMessageBox.Stand
         """Bring back the last run's choices (mode, walls, duration) across app starts."""
         self._set_auto_upgrade_mode(str(self._settings.value('run/autoUpgrade', 'off')))
         self._upgrade_walls.setChecked(self._settings.value('run/upgradeWalls', False, type=bool))
+        self._laptop_wall_mode.setChecked(self._settings.value('run/laptopWallMode', False, type=bool))
         self._auto_donate.setChecked(self._settings.value('run/autoDonate', False, type=bool))
         self._auto_request.setChecked(self._settings.value('run/autoRequest', False, type=bool))
         self._until_maxed.setChecked(self._settings.value('run/untilMaxed', False, type=bool))
@@ -594,6 +601,7 @@ Do you want to continue?""", (QMessageBox.StandardButton.Yes | QMessageBox.Stand
     def _save_choices(self):
         self._settings.setValue('run/autoUpgrade', self._get_auto_upgrade_mode())
         self._settings.setValue('run/upgradeWalls', self._upgrade_walls.isChecked())
+        self._settings.setValue('run/laptopWallMode', self._laptop_wall_mode.isChecked())
         self._settings.setValue('run/autoDonate', self._auto_donate.isChecked())
         self._settings.setValue('run/autoRequest', self._auto_request.isChecked())
         self._settings.setValue('run/untilMaxed', self._until_maxed.isChecked())
@@ -656,6 +664,7 @@ Open Player list… to edit.""")
             star_bonus=star_bonus,
             ranked_fill=ranked_fill,
             upgrade_walls=False if builder_base else self._upgrade_walls.isChecked(),
+            laptop_wall_mode=False if builder_base else self._laptop_wall_mode.isChecked(),
             multi_run_players=multi_arg,
             builder_base=builder_base,
             loot_prioritise=self._get_bb_prioritise() if builder_base else 'both',

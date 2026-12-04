@@ -738,6 +738,64 @@ class CustomFeaturesTests(unittest.TestCase):
         self.assertEqual(_read_amount(crop, 50000000, vision), 709127)
         self.assertEqual(vision.find_words_ocr.call_count, 2)
 
+    def test_resolve_aspect_key_accepts_laptop_gpg_window_ratios(self):
+        from app.config import ASPECT_16_10, ASPECT_16_9, resolve_aspect_key
+
+        self.assertEqual(resolve_aspect_key(949, 519), ASPECT_16_9)
+        self.assertEqual(resolve_aspect_key(1271, 688), ASPECT_16_9)
+        self.assertEqual(resolve_aspect_key(2560, 1440), ASPECT_16_9)
+        self.assertEqual(resolve_aspect_key(2560, 1600), ASPECT_16_10)
+        self.assertIsNone(resolve_aspect_key(800, 600))
+        self.assertIsNone(resolve_aspect_key(2560, 1080))
+
+    def test_laptop_wall_mode_rois_target_two_row_3x2_grid(self):
+        from app.core.bot import Bot
+        from app.services.vision import UpgradeCostIconRedness, UpgradeCostRednessPair
+
+        bot = Bot.__new__(Bot)
+        bot._laptop_wall_mode = True
+        frame = np.zeros((519, 949, 3), dtype=np.uint8)
+        pair = UpgradeCostRednessPair(
+            gold=UpgradeCostIconRedness('multiupgrade.png', True, 0.65, 0.58, (244, 428, 30, 8), (259, 448)),
+            elixir=UpgradeCostIconRedness('multiupgrade.png', True, 0.65, 0.0, (318, 428, 30, 8), (333, 448)),
+        )
+        add_roi = bot._wall_button_strip_roi(frame, pair)
+        rem_slots = bot._wall_remove_button_rois(frame, pair)
+        self.assertEqual(len(rem_slots), 1)
+        rem_roi = rem_slots[0][0]
+        # +1 Add Wall (421, 384) sits directly above Wall Ring in column 2 top row
+        self.assertLessEqual(add_roi[0], 421)
+        self.assertGreaterEqual(add_roi[0] + add_roi[2], 421)
+        self.assertLessEqual(add_roi[1], 384)
+        self.assertGreaterEqual(add_roi[1] + add_roi[3], 384)
+        # -1 Remove Wall (271, 384) sits directly above Gold in column 0 top row
+        self.assertLessEqual(rem_roi[0], 271)
+        self.assertGreaterEqual(rem_roi[0] + rem_roi[2], 271)
+        self.assertLessEqual(rem_roi[1], 384)
+        self.assertGreaterEqual(rem_roi[1] + rem_roi[3], 384)
+
+    def test_laptop_wall_mode_propagated_from_bot_start(self):
+        from unittest.mock import MagicMock, patch
+        from app.core.bot import Bot
+
+        bot = Bot.__new__(Bot)
+        bot.window = MagicMock()
+        bot.window.find_window.return_value = True
+        bot.stop_event = MagicMock()
+        bot._loot_ledger = None
+        bot._loot_callback = None
+        bot._state_callback = None
+        bot._status_callback = None
+        bot._loot_session_start_mono = 0
+        with (
+            patch.object(bot, '_reset_loot_session'),
+            patch.object(bot, '_emit_loot_update'),
+            patch.object(bot, '_ensure_correct_village'),
+            patch.object(bot, '_run_loop'),
+        ):
+            bot.start(0, 10, upgrade_walls=True, laptop_wall_mode=True)
+        self.assertTrue(bot._laptop_wall_mode)
+
 
 if __name__ == '__main__':
     unittest.main()

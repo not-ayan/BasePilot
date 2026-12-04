@@ -102,7 +102,7 @@ class Bot:
         self._loot_session_start_mono = 0
         self._loot_callback = None
 
-    def start(self, method, run_time_minutes, star_bonus=False, status_callback=None, loot_callback=None, multi_run_players=None, ranked_fill=False, upgrade_walls=False, earthquake_method=EARTHQUAKE_METHOD_CURVE, builder_base=False, loot_prioritise='both', wall_upgrade_threshold=0, auto_upgrade=MODE_OFF, reserve_builders=1, state_callback=None, upgrade_order=None, clan_options=None, loot_filter=None, min_gold=0, min_elixir=0, min_dark_elixir=0, max_next_skips=50, battle_end_delay=20, loot_match_condition='any', secondary_troop_template='', secondary_troop_count=12):
+    def start(self, method, run_time_minutes, star_bonus=False, status_callback=None, loot_callback=None, multi_run_players=None, ranked_fill=False, upgrade_walls=False, earthquake_method=EARTHQUAKE_METHOD_CURVE, builder_base=False, loot_prioritise='both', wall_upgrade_threshold=0, auto_upgrade=MODE_OFF, reserve_builders=1, state_callback=None, upgrade_order=None, clan_options=None, loot_filter=None, min_gold=0, min_elixir=0, min_dark_elixir=0, max_next_skips=50, battle_end_delay=20, loot_match_condition='any', secondary_troop_template='', secondary_troop_count=12, laptop_wall_mode=False):
         """Starts the bot loop. With ``multi_run_players``, runs a full session per enabled player.
     ``run_time_minutes <= 0`` (single Home Village runs only) means UNLIMITED — farm,
     upgrade and idle until the user stops the bot ("run until maxed")."""
@@ -144,7 +144,8 @@ class Bot:
         self._loot_match_condition = str(loot_match_condition or 'any').strip().lower()
         self._secondary_troop_template = str(secondary_troop_template or '').strip()
         self._secondary_troop_count = max(1, min(100, int(secondary_troop_count or 12)))
-        logger.info(f"Bot started. Method: {method}, Time: {'unlimited' if unlimited else f'{run_time_minutes}m'}, StarBonus: {star_bonus}, MultiRun: {mr}, RankedFill: {ranked_fill}, UpgradeWalls: {upgrade_walls}, WallThreshold: {self._wall_upgrade_threshold}, AutoUpgrade: {self._auto_upgrade_mode}, ReserveBuilders: {self._reserve_builders}, MinGold: {self._min_gold:,}, MinElixir: {self._min_elixir:,}, MinDE: {self._min_dark_elixir:,}, MaxSkips: {self._max_next_skips}, MatchMode: {self._loot_match_condition}, Delay: {self._battle_end_delay}s, Earthquake: {earthquake_method}, BuilderBase: {builder_base}, LootPrioritise: {loot_prioritise}, ClanDonate: {self._clan_options.donate}, ClanRequest: {self._clan_options.request}, ClanDryRun: {self._clan_options.dry_run}, LootFilter: {self._loot_filter.summary() if self._loot_filter.enabled else 'off'}")
+        self._laptop_wall_mode = bool(laptop_wall_mode)
+        logger.info(f"Bot started. Method: {method}, Time: {'unlimited' if unlimited else f'{run_time_minutes}m'}, StarBonus: {star_bonus}, MultiRun: {mr}, RankedFill: {ranked_fill}, UpgradeWalls: {upgrade_walls}, LaptopWalls: {self._laptop_wall_mode}, WallThreshold: {self._wall_upgrade_threshold}, AutoUpgrade: {self._auto_upgrade_mode}, ReserveBuilders: {self._reserve_builders}, MinGold: {self._min_gold:,}, MinElixir: {self._min_elixir:,}, MinDE: {self._min_dark_elixir:,}, MaxSkips: {self._max_next_skips}, MatchMode: {self._loot_match_condition}, Delay: {self._battle_end_delay}s, Earthquake: {earthquake_method}, BuilderBase: {builder_base}, LootPrioritise: {loot_prioritise}, ClanDonate: {self._clan_options.donate}, ClanRequest: {self._clan_options.request}, ClanDryRun: {self._clan_options.dry_run}, LootFilter: {self._loot_filter.summary() if self._loot_filter.enabled else 'off'}")
         try:
             if multi_run_players is not None:
                 self._ensure_correct_village(builder_base=False)
@@ -819,9 +820,7 @@ class Bot:
             _dump_debug_frame(frame, 'wallfail')
             return False
         self._update_config_size(frame)
-        pair = VisionService.upgrade_cost_redness_by_resource_icons(frame, match_threshold=0.78)
-        if not pair.gold.cost_roi_xywh or not pair.elixir.cost_roi_xywh or min(pair.gold.match_confidence, pair.elixir.match_confidence) < 0.72:
-            pair = VisionService.upgrade_cost_redness_by_resource_icons(frame, match_threshold=0.62)
+        pair = self._read_wall_batch_pair(frame)
         for _ in range(2):
             if pair.gold.cost_roi_xywh or pair.elixir.cost_roi_xywh:
                 break
@@ -831,9 +830,7 @@ class Bot:
             if frame is None:
                 return False
             self._update_config_size(frame)
-            pair = VisionService.upgrade_cost_redness_by_resource_icons(frame, match_threshold=0.78)
-            if not pair.gold.cost_roi_xywh or not pair.elixir.cost_roi_xywh or min(pair.gold.match_confidence, pair.elixir.match_confidence) < 0.72:
-                pair = VisionService.upgrade_cost_redness_by_resource_icons(frame, match_threshold=0.62)
+            pair = self._read_wall_batch_pair(frame)
         picked = False
         if pair.elixir.redness < 0.2 and pair.elixir.cost_roi_xywh and pair.elixir.center:
             logger.info('Wall upgrade: paying with elixir (redness %.2f)', pair.elixir.redness)
@@ -875,6 +872,46 @@ class Bot:
             return True
         return False
 
+    def _read_wall_batch_pair(self, frame):
+        """Read Gold/Elixir upgrade slots & cost redness, lowering threshold in laptop wall mode if needed."""
+        pair = VisionService.upgrade_cost_redness_by_resource_icons(frame, match_threshold=0.78)
+        if not pair.gold.cost_roi_xywh or not pair.elixir.cost_roi_xywh or min(pair.gold.match_confidence, pair.elixir.match_confidence) < 0.72:
+            pair = VisionService.upgrade_cost_redness_by_resource_icons(frame, match_threshold=0.62)
+        if getattr(self, '_laptop_wall_mode', False) and not (pair.gold.cost_roi_xywh or pair.elixir.cost_roi_xywh):
+            fh, fw = frame.shape[:2]
+            bar_roi = (0, int(fh * 0.65), int(fw * 0.72), max(1, fh - int(fh * 0.65)))
+            pair = VisionService.upgrade_cost_redness_by_resource_icons(frame, match_threshold=0.55, region=bar_roi)
+        return pair
+
+    def _laptop_wall_grid_rois(self, frame, pair):
+        """ROIs for the 2-row 3x2 laptop wall batch layout: [-1][+10][+1] above [Gold][Elixir][Ring]."""
+        fh, fw = frame.shape[:2]
+        gx = gy = ex = ey = None
+        if pair is not None:
+            if pair.gold.center:
+                gx, gy = int(pair.gold.center[0]), int(pair.gold.center[1])
+            if pair.elixir.center:
+                ex, ey = int(pair.elixir.center[0]), int(pair.elixir.center[1])
+        if gx is not None and ex is not None:
+            col_step = max(int(fw * 0.055), abs(ex - gx))
+            row_y = (gy + ey) // 2
+        elif ex is not None:
+            col_step = max(24, int(fw * 0.078))
+            gx, row_y = ex - col_step, ey
+        elif gx is not None:
+            col_step = max(24, int(fw * 0.078))
+            ex, row_y = gx + col_step, gy
+        else:
+            fallback = (int(fw * 0.15), int(fh * 0.66), int(fw * 0.45), int(fh * 0.14))
+            return (fallback, fallback)
+        top_y0 = max(0, row_y - int(fh * 0.168))
+        top_h = min(max(1, fh - top_y0), max(24, int(fh * 0.115)))
+        add_x0 = max(0, min(fw - 1, ex + int(col_step * 0.50)))
+        add_w = min(max(1, fw - add_x0), max(24, int(col_step * 0.95)))
+        rem_x0 = max(0, gx - int(col_step * 0.50))
+        rem_w = min(max(1, fw - rem_x0), max(24, col_step))
+        return ((add_x0, top_y0, add_w, top_h), (rem_x0, top_y0, rem_w, top_h))
+
     def _wall_batch_state(self, polls=_WALL_POPUP_SETTLE_POLLS):
         """Fresh frame plus its cost-button reading, once the batch popup is readable.
 
@@ -892,9 +929,7 @@ class Bot:
             frame = self.window.screenshot()
             if frame is not None:
                 self._update_config_size(frame)
-                pair = VisionService.upgrade_cost_redness_by_resource_icons(frame, match_threshold=0.78)
-                if not pair.gold.cost_roi_xywh or not pair.elixir.cost_roi_xywh or min(pair.gold.match_confidence, pair.elixir.match_confidence) < 0.72:
-                    pair = VisionService.upgrade_cost_redness_by_resource_icons(frame, match_threshold=0.62)
+                pair = self._read_wall_batch_pair(frame)
                 if pair.gold.cost_roi_xywh or pair.elixir.cost_roi_xywh:
                     return (frame, pair)
             if not self.stop_event.wait(0.25):
@@ -914,6 +949,9 @@ class Bot:
     real buttons, so the add clicks sailed over the top of the popup while the batch
     counted them as added. Nothing above the cost text is a button.
     """
+        if getattr(self, '_laptop_wall_mode', False):
+            add_roi, _rem_roi = self._laptop_wall_grid_rois(frame, pair)
+            return add_roi
         fh, fw = frame.shape[:2]
         top = fh // 2
         rois = []
@@ -938,6 +976,9 @@ class Bot:
         putting '-1 Remove Wall' at ~0.209*fw left of Gold instead of ~0.135*fw.
         Vertical slicing around gold_cy excludes village background objects above/below.
         """
+        if getattr(self, '_laptop_wall_mode', False):
+            _add_roi, rem_roi = self._laptop_wall_grid_rois(frame, pair)
+            return [(rem_roi, rem_roi)]
         fh, fw = frame.shape[:2]
         strip = self._wall_button_strip_roi(frame, pair)
         _, top, _, strip_h = strip
@@ -1020,6 +1061,14 @@ class Bot:
             awx, awy = VisionService.find_active_addwall(frame, region=strip_roi, template_threshold=0.75)
             if not awx:
                 awx, awy = VisionService.find_active_addwall(frame, region=strip_roi, template_threshold=0.60)
+            if not awx and getattr(self, '_laptop_wall_mode', False) and strip_roi:
+                sx, sy, sw, sh = strip_roi
+                ax, ay = find_ui_label(frame, self.vision, 'Add Wall', region=strip_roi, min_confidence=50)
+                if ax is not None:
+                    fh_a, fw_a = frame.shape[:2]
+                    upper = frame[max(0, sy):min(fh_a, sy + max(1, int(sh * 0.65))), max(0, sx):min(fw_a, sx + sw)]
+                    if upper.size and VisionService.lime_fraction(upper) >= 0.12:
+                        awx, awy = (sx + sw // 2, sy + sh // 2)
             if not awx:
                 return (frame, pair, False)
             before = self._wall_cost_signature(frame, pair)
@@ -1092,23 +1141,26 @@ class Bot:
         if pt[0] is not None:
             return pt
         fh, fw = frame.shape[:2]
-        bar_roi = (int(fw * 0.15), int(fh * 0.72), int(fw * 0.58), int(fh * 0.20))
+        laptop = getattr(self, '_laptop_wall_mode', False)
+        bar_roi = (int(fw * 0.15), int(fh * (0.68 if laptop else 0.72)), int(fw * 0.58), int(fh * (0.25 if laptop else 0.20)))
         upscale = 3 if fw <= 1400 else 2
-        words = (self.vision.find_words_ocr(frame, region=bar_roi, white_text=True, brightness_floor=210, roi_upscale=upscale, tesseract_config='--psm 11') or [])
         clean = lambda s: ''.join(ch for ch in str(s).lower() if ch.isalpha())
-        more_words = [w for w in words if clean(w.text) == 'more' and float(getattr(w, 'confidence', 0) or 0) >= 60]
-        upg_words = [w for w in words if 'upgrade' in clean(w.text) and float(getattr(w, 'confidence', 0) or 0) >= 50]
-        for mw in more_words:
-            mcx = mw.left + (mw.width // 2)
-            for uw in upg_words:
-                ucx = uw.left + (uw.width // 2)
-                dy = mw.top - uw.top
-                if 0 < dy <= max(20, int(fh * 0.06)) and abs(mcx - ucx) <= max(30, int(fw * 0.04)):
-                    return (mcx, (uw.top + mw.top + mw.height) // 2)
-        confident_more = [w for w in more_words if float(getattr(w, 'confidence', 0) or 0) >= 75]
-        if len(confident_more) == 1:
-            mw = confident_more[0]
-            return (mw.left + (mw.width // 2), max(0, mw.top - int(fh * 0.01)))
+        floors = (210, 185) if laptop else (210,)
+        for floor in floors:
+            words = (self.vision.find_words_ocr(frame, region=bar_roi, white_text=True, brightness_floor=floor, roi_upscale=upscale, tesseract_config='--psm 11') or [])
+            more_words = [w for w in words if clean(w.text) == 'more' and float(getattr(w, 'confidence', 0) or 0) >= 60]
+            upg_words = [w for w in words if 'upgrade' in clean(w.text) and float(getattr(w, 'confidence', 0) or 0) >= 50]
+            for mw in more_words:
+                mcx = mw.left + (mw.width // 2)
+                for uw in upg_words:
+                    ucx = uw.left + (uw.width // 2)
+                    dy = mw.top - uw.top
+                    if 0 < dy <= max(20, int(fh * 0.06)) and abs(mcx - ucx) <= max(30, int(fw * 0.04)):
+                        return (mcx, (uw.top + mw.top + mw.height) // 2)
+            confident_more = [w for w in more_words if float(getattr(w, 'confidence', 0) or 0) >= 75]
+            if len(confident_more) == 1:
+                mw = confident_more[0]
+                return (mw.left + (mw.width // 2), max(0, mw.top - int(fh * 0.01)))
         return (None, None)
 
     def _upgrade_single_wall_from_bar(self, frame):
@@ -1118,12 +1170,13 @@ class Bot:
         fh, fw = frame.shape[:2]
         bar_roi = (int(fw * 0.15), int(fh * 0.68), int(fw * 0.58), int(fh * 0.24))
         upscale = 3 if fw <= 1400 else 2
+        left_floor = int(fw * 0.20) if getattr(self, '_laptop_wall_mode', False) else int(fw * 0.35)
         clean = lambda s: ''.join(ch for ch in str(s).lower() if ch.isalpha())
         candidates = []
         for floor in (210, 185):
             words = (self.vision.find_words_ocr(frame, region=bar_roi, white_text=True, brightness_floor=floor, roi_upscale=upscale, tesseract_config='--psm 11') or [])
             more_words = [w for w in words if clean(w.text) == 'more']
-            upg_words = [w for w in words if clean(w.text) == 'upgrade' and float(getattr(w, 'confidence', 0) or 0) >= 65 and w.left >= int(fw * 0.35)]
+            upg_words = [w for w in words if clean(w.text) == 'upgrade' and float(getattr(w, 'confidence', 0) or 0) >= 65 and w.left >= left_floor]
             for uw in upg_words:
                 ucx = uw.left + (uw.width // 2)
                 if any(0 < (mw.top - uw.top) <= int(fh * 0.06) and abs((mw.left + mw.width // 2) - ucx) <= int(fw * 0.04) for mw in more_words):

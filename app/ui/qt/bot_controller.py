@@ -50,7 +50,7 @@ class BotController(QObject):
     def is_running(self):
         return (self._bot_thread is not None and self._bot_thread.is_alive())
 
-    def start(self, *, method, minutes, star_bonus, ranked_fill, upgrade_walls, multi_run_players, builder_base=False, loot_prioritise='both', auto_upgrade='off', auto_donate=False, auto_request=False, secondary_troop_template='', secondary_troop_count=12):
+    def start(self, *, method, minutes, star_bonus, ranked_fill, upgrade_walls, multi_run_players, builder_base=False, loot_prioritise='both', auto_upgrade='off', auto_donate=False, auto_request=False, secondary_troop_template='', secondary_troop_count=12, laptop_wall_mode=False):
         """``minutes <= 0`` = unlimited ("run until maxed") — single Home Village runs only."""
         if self.is_running():
             return None
@@ -94,6 +94,7 @@ class BotController(QObject):
                     loot_match_condition=getattr(profile, 'loot_match_condition', 'any'),
                     secondary_troop_template=secondary_troop_template,
                     secondary_troop_count=secondary_troop_count,
+                    laptop_wall_mode=laptop_wall_mode,
                 )
             except InterruptedError:
                 logger.info('Bot thread stopped by user')

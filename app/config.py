@@ -7,6 +7,7 @@ logger = setup_logger('Config')
 ASPECT_16_10 = '16_10'
 ASPECT_16_9 = '16_9'
 _ASPECT_TOLERANCE = 0.03
+_ASPECT_16_9_MAX = 1.88
 ASPECT_BASELINE: Dict[str, tuple[int, int]] = {
     ASPECT_16_9: (2560, 1440),
     ASPECT_16_10: (2560, 1600) }
@@ -20,11 +21,11 @@ def resolve_aspect_key(width, height):
     r16_10 = 1.6
     d9 = abs(r - r16_9)
     d10 = abs(r - r16_10)
-    if min(d9, d10) > _ASPECT_TOLERANCE:
-        return None
-    if d9 < d10:
+    if (r16_9 - _ASPECT_TOLERANCE) <= r <= _ASPECT_16_9_MAX:
         return ASPECT_16_9
-    return ASPECT_16_10
+    if d10 <= _ASPECT_TOLERANCE:
+        return ASPECT_16_10
+    return None
 
 
 def _show_window_not_found_dialog(parent, on_configure):
